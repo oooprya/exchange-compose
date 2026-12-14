@@ -23,6 +23,7 @@ const sidebarVariants = {
 const roboto = Roboto({
   weight: ["400", "700"],
   subsets: ["cyrillic"],
+  display: 'swap',
 });
 
 export default function OrderToast() {

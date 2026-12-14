@@ -10,17 +10,18 @@ class ClientEventInline(TabularInline):
     extra = 0
     can_delete = False
     ordering = ("-created_at",)
-   
+
     fields = (
-    "event_type",
-    "comment",
-    "created_at",
+        "event_type",
+        "comment",
+        "created_at",
     )
 
     readonly_fields = fields
 
     verbose_name = "Событие"
     verbose_name_plural = "📋 История клиента"
+
 
 @admin.register(ClientProfile)
 class ClientProfileAdmin(ModelAdmin):
@@ -39,7 +40,7 @@ class ClientProfileAdmin(ModelAdmin):
         "last_visit",
     )
     inlines = [ClientEventInline]
-    
+
     search_fields = (
         "phone",
         "first_name",
@@ -122,7 +123,6 @@ class ClientProfileAdmin(ModelAdmin):
             is_blacklisted=True
         )
 
-
     @admin.action(description="✅ Убрать из ЧС")
     def remove_blacklist(self, request, queryset):
         queryset.update(
@@ -153,8 +153,7 @@ class ClientProfileAdmin(ModelAdmin):
             "🟢 Активный",
             "success"
         )
-    
-    
+
     @display(description="Неявки", label=True)
     def no_show_badge(self, obj):
 
@@ -169,9 +168,6 @@ class ClientProfileAdmin(ModelAdmin):
 
 @admin.register(ClientEvent)
 class ClientEventAdmin(ModelAdmin):
-
-    
-
 
     list_display = (
         "client",
@@ -205,5 +201,3 @@ class ClientEventAdmin(ModelAdmin):
             obj.event_type,
             (obj.event_type, "primary")
         )
-    
-    

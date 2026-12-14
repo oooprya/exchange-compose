@@ -1,0 +1,15 @@
+{% extends "admin/change_list.html" %}
+
+{% block content %}
+<div class="mb-6 flex flex-wrap gap-3">
+    {% for total in debt_totals %}
+    <div class="rounded border border-base-200 bg-white px-4 py-3 dark:border-base-700 dark:bg-base-800">
+        <div class="text-sm text-font-subtle-light dark:text-font-subtle-dark">{{ total.label }}</div>
+        <div class="text-lg font-semibold">{{ total.amount|floatformat:2 }}</div>
+    </div>
+    {% empty %}
+    <p class="text-sm text-font-subtle-light dark:text-font-subtle-dark">Нет зарегистрированных долгов</p>
+    {% endfor %}
+</div>
+{{ block.super }}
+{% endblock %}

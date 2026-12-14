@@ -49,6 +49,9 @@ node_modules/
 npm-debug.log
 yarn-error.log
 
+*.sh
+*.sq
+*.md
 # Docker
 docker-compose.override.yml
 

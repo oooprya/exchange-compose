@@ -3,6 +3,7 @@ from django.urls import path, include
 from api.models import ExchangerResource, CartItemResource, CurrencyResource, OrdersResource
 from tastypie.api import Api
 # from .views import sitemap
+from wholesale.views import dashboard_fragment
 
 
 app_name = 'Home'
@@ -19,6 +20,11 @@ api.register(cartitem_resource)
 api.register(exchanger_resource)
 
 urlpatterns = [
+    path(
+        "dashboard/fragment/",
+        admin.site.admin_view(dashboard_fragment),
+        name="dashboard_fragment",
+    ),
     path('admin/', admin.site.urls),
     path('api/', include(api.urls)),
     # path("sitemap.xml", sitemap, name="sitemap"),

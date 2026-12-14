@@ -13,7 +13,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = os.environ.get("SECRET_KEY")
 
-DEBUG = bool(os.environ.get("DEBUG", default=0))
+# DEBUG = bool(os.environ.get("DEBUG", default=0))
+DEBUG = True
 
 ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS").split(" ")
 
@@ -30,11 +31,12 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'django.contrib.humanize',
     'currency',
+    'crm.apps.CrmConfig',
     'api.apps.ApiConfig',
     'tastypie',
     "channels",
     'wholesale',
-    "crm",
+    'bonuses',
     'corsheaders',
     'axes',
 ]
@@ -160,6 +162,11 @@ LOGGING = {
         },
     },
     "loggers": {
+        "wholesale": {
+            "handlers": ["console"],
+            "level": "INFO",
+            "propagate": False,
+        },
         "django.db.backends": {
             "handlers": ["console"],
             "level": "DEBUG",
@@ -227,13 +234,13 @@ AXES_FAILURE_LIMIT = 10  # 10 ошибок до бана.
 
 AXES_COOLOFF_TIME = timedelta(minutes=10)
 
-AXES_LOCKOUT_PARAMETERS = ["username"]
+AXES_LOCKOUT_PARAMETERS = ["username", "ip_address"]
 
 AXES_RESET_ON_SUCCESS = True
 
 AXES_ENABLE_ACCESS_FAILURE_LOG = True
 
-AXES_PROXY_COUNT = 1
+AXES_IPWARE_PROXY_COUNT = 1
 
 AXES_HANDLER = "axes.handlers.cache.AxesCacheHandler"
 

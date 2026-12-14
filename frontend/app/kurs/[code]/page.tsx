@@ -65,6 +65,9 @@ export async function generateMetadata(
 
     return {
       title: `Курс ${currency.name} - обмін валют у центрі одесі`,
+      alternates: {
+      canonical: `/kurs/${currency.code}`,
+    },
       description: `Актуальний курс ${currency.name} в Одесі. Купівля та продаж за вигідним курсом. Бронюй онлайн або знайди зручне відділення.`,
     };
   } catch (error) {
@@ -104,10 +107,10 @@ export default async function CurrencyPage({
                  <div className={styles.Card}>
                     <div className={styles.grid}>
                       <p className={styles.pageP}>Купівля</p>
-                      <p className={styles.pageP}>Продаж</p>
+                      <p className={styles.rate}>{currency.buy}</p>
                     </div>
                     <div className={styles.grid}>
-                      <p className={styles.rate}>{currency.buy}</p>
+                      <p className={styles.pageP}>Продаж</p>
                       <p className={styles.rate}>{currency.sell}</p>
                     </div>
                     <p className={styles.pageP}>Обновлено: {new Date(currency.updatedAt).toLocaleString("uk-UA", {

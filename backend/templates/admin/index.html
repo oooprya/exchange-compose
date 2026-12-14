@@ -53,18 +53,145 @@ if ("serviceWorker" in navigator) {
 <div class="space-y-6">
 
 {% if request.user.staffprofile.role == "cashier" or request.user.staffprofile.role == "collector" %}
+    <h2 class="text-2xl">Одна платформа. Полное доминирование.</h2>
     <a href="/admin/wholesale/wholesaleorder/"
        class="flex w-full w-32 max-w-1/3 h-24 flex-1 flex-col items-center justify-center rounded-full bg-green-500 text-lg font-bold text-white shadow-[0_10px_30px_rgba(66,184,94,0.2)] active:scale-[0.98]">
         Начать работу
     </a>
 {% endif %}
 
+{% if request.user.staffprofile.role == "manager" %}
+    <div class="mb-4 flex justify-start">
+        <a href="{% url 'admin:wholesale_wholesaleorder_changelist' %}?mine=1&date={% now 'Y-m-d' %}"
+           class="inline-flex h-12 items-center justify-center rounded-lg bg-primary-600 px-5 text-sm font-bold text-white shadow-sm hover:bg-primary-700">
+            Мои сделки
+        </a>
+    </div>
+{% endif %}
 
+
+<div id="dashboard-content"
+     data-dashboard-url="{% url 'dashboard_fragment' %}"
+     data-loading="{{ dashboard_loading|yesno:'true,false' }}">
+
+    {% if dashboard_loading %} 
+        <section class="dashboard-skeleton" aria-label="Загрузка дашборда">
+            <div class="skeleton-overview">
+            <div class="skeleton skeleton-chart"></div>
+            <div class="skeleton-legend">
+                {% for _ in "123456" %}
+                <div class="skeleton skeleton-legend-item"></div>
+                {% endfor %}
+            </div>
+            </div>
+
+            <div class="skeleton-cards">
+            {% for _ in "1234" %}
+                <div class="skeleton skeleton-card"></div>
+            {% endfor %}
+            </div>
+
+            <div class="skeleton skeleton-controls"></div>
+
+            <div class="skeleton-table">
+            {% for _ in "12345678" %}
+                <div class="skeleton skeleton-row"></div>
+            {% endfor %}
+            </div>
+        </section>
+    {% endif %} 
 
 {% if dashboard_balances %}
     
     
     {% if is_senior %}
+
+        
+    
+        
+        <div class="flex flex-col md:flex-row items-center justify-center gap-1">
+    
+            <div class="relative w-64 h-64 flex-shrink-0">
+                <canvas id="chart-node-global"></canvas>
+                
+                <div class="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                    <span id="global-chart-total-text" class="text-2xl font-extrabold text-gray-900 dark:text-white">—</span>
+                    <span class="text-gray-400 text-sm font-medium">Гривна (экв.)</span>
+                </div>
+            </div>
+
+            <div id="global-chart-legend" class="grid grid-cols-1 gap-0 lg:grid-cols-3 lg:gap-6 gap-0 w-full md:w-auto min-w-[200px]"> </div>
+
+        </div>
+        
+
+        <!-- Summary cards: deals, bought, sold, profit (visible to senior users) -->
+        <div class="grid gap-2 lg:gap-4 grid-cols-2 md:grid-cols-4 my-2">
+            <div class="border border-base-200 dark:border-base-700 rounded p-2 bg-white dark:bg-base-800">
+                <div class="text-sm text-gray-500">Количество сделок</div>
+                <div id="global-deals" class="text-gray-800 dark:text-white text-2xl font-medium">{% if global_totals %}{{ global_totals.deals_count|default:0 }}{% else %}0{% endif %}</div>
+            </div>
+            {% if is_boss %}
+            <div class=" border border-green-700 rounded p-2 dark:bg-base-800">
+                <div class="text-sm text-gray-500">{% if selected_date == today %}Текущая прибыль{% else %}Общая прибыль{% endif %}</div>
+                <div id="global-profit" class="text-2xl font-medium text-green-700 dark:text-green-400">{% if global_totals %}${{ global_totals.profit_usd|floatformat:0 }}{% else %}0{% endif %}</div>
+            </div>
+            {% endif %}
+
+            <div class="border border-base-200 dark:border-base-700 rounded p-2 bg-white dark:bg-base-800">
+                <div class="text-sm text-green-700 dark:text-green-400">Купили всего</div>
+                <span id="global-bought" class="text-gray-800 dark:text-white text-2xl font-medium">{% if global_totals %}{{ global_totals.total_bought|floatformat:0 }}{% else %}0{% endif %}</span> <span class="text-xs ">Грн</span>
+                <div id="global-bought-details" class="text-xs text-gray-500">🤍$: {{ global_totals.bought_usd_white|floatformat:0|default:0 }} · 💙$: {{ global_totals.bought_usd_blue|floatformat:0|default:0 }} · €: {{ global_totals.bought_eur|floatformat:0|default:0 }}</div>
+            </div>
+
+            <div class="border border-base-200 dark:border-base-700 rounded p-2 bg-white dark:bg-base-800 ">
+                <div class="text-sm text-red-700 dark:text-red-400">Продали всего</div>
+                <span id="global-sold" class="text-gray-800 dark:text-white text-2xl font-medium">{% if global_totals %}{{ global_totals.total_sold|floatformat:0 }}{% else %}0{% endif %} </span> <span class="text-xs ">Грн</span>
+                <div id="global-sold-details" class="text-xs text-gray-500">🤍$: {{ global_totals.sold_usd_white|floatformat:0|default:0 }} · 💙$: {{ global_totals.sold_usd_blue|floatformat:0|default:0 }} · €: {{ global_totals.sold_eur|floatformat:0|default:0 }}</div>
+            </div>
+
+        </div>
+
+        {% if is_boss and profit_report %}
+        <section class="border border-base-200 dark:border-base-700 rounded p-3 bg-white dark:bg-base-800 my-2">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div class="text-sm font-semibold">Прибыль по направлениям</div>
+                <div class="text-xs text-gray-500">{{ profit_report_from|date:"d.m.Y" }} — {{ selected_date|date:"d.m.Y" }}</div>
+            </div>
+            <div class="grid gap-4 md:grid-cols-2">
+                <div>
+                    <div class="text-xs uppercase tracking-wide text-gray-400 mb-1">Операционная</div>
+                    <table class="w-full text-sm">
+                        <tbody>
+                            <tr><td class="py-0.5">Спред: наличные</td><td class="py-0.5 text-right font-mono">{{ profit_report.operating.spread_cash|floatformat:0 }}</td></tr>
+                            <tr><td class="py-0.5">Кросс-курсы</td><td class="py-0.5 text-right font-mono">{{ profit_report.operating.cross|floatformat:0 }}</td></tr>
+                            <tr><td class="py-0.5">Сделки менеджеров</td><td class="py-0.5 text-right font-mono">{{ profit_report.operating.manager_deal|floatformat:0 }}</td></tr>
+                            <tr><td class="py-0.5">Обмен</td><td class="py-0.5 text-right font-mono">{{ profit_report.operating.exchange|floatformat:0 }}</td></tr>
+                            <tr><td class="py-0.5">Комиссии</td><td class="py-0.5 text-right font-mono">{{ profit_report.operating.fee|floatformat:0 }}</td></tr>
+                            <tr><td class="py-0.5">Расходы</td><td class="py-0.5 text-right font-mono">{{ profit_report.operating.expense|floatformat:0 }}</td></tr>
+                            <tr class="border-t font-semibold"><td class="pt-1">Итого операционная</td><td class="pt-1 text-right font-mono">{{ profit_report.operating_total|floatformat:0 }}</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div>
+                    <div class="text-xs uppercase tracking-wide text-gray-400 mb-1">Переоценка</div>
+                    <table class="w-full text-sm">
+                        <tbody>
+                            <tr><td class="py-0.5">Компания</td><td class="py-0.5 text-right font-mono">{{ profit_report.revaluation.revaluation|floatformat:0 }}</td></tr>
+                            <tr><td class="py-0.5">Счёт собственника</td><td class="py-0.5 text-right font-mono">{{ profit_report.revaluation.revaluation_owner|floatformat:0 }}</td></tr>
+                            <tr class="border-t font-semibold"><td class="pt-1">Итого переоценка</td><td class="pt-1 text-right font-mono">{{ profit_report.revaluation_total|floatformat:0 }}</td></tr>
+                        </tbody>
+                    </table>
+                    <div class="text-xs uppercase tracking-wide text-gray-400 mt-3 mb-1">Корректировки (не входят в итог)</div>
+                    <div class="text-sm font-mono">{{ profit_report.adjustments.total|floatformat:0 }} <span class="text-xs text-gray-500">({{ profit_report.adjustments.count }} шт.)</span></div>
+                </div>
+            </div>
+            <div class="flex justify-between items-center border-t mt-3 pt-2 font-semibold">
+                <span>Итого (операционная + переоценка)</span>
+                <span class="text-lg font-mono {% if profit_report.total >= 0 %}text-green-700 dark:text-green-400{% else %}text-red-700 dark:text-red-400{% endif %}">{{ profit_report.total|floatformat:0 }}</span>
+            </div>
+        </section>
+        {% endif %}
 
         <div class="flex items-center gap-2">
             <!-- Назад -->
@@ -104,45 +231,45 @@ if ("serviceWorker" in navigator) {
             </a>
         </div>
     
-        
-        <div class="flex flex-col md:flex-row items-center justify-center gap-1">
+        {% if is_boss and collector_table %}
+        <section class="overflow-x-auto mb-4">
+            <table class="w-full md:w-auto min-w-full text-sm">
+                <thead>
+                    <tr class="border-b dark:border-base-700">
+                        {% for th in collector_table.headers %}
+                            <th class="p-1 whitespace-nowrap">{{ th }}</th>
+                        {% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row_obj in collector_table.rows %}
+                        <tr class="border-b bg-gray-50 font-semibold dark:bg-base-800" data-row-kind="{{ row_obj.row_kind }}">
+                            {% for cell in row_obj.cells %}
+                                {% if forloop.first %}
+                                    <td class="sticky inset-0 bg-white dark:bg-base-800  p-1 whitespace-nowrap border border-base-300 dark:border-base-700 {% if not forloop.first %}text-right{% endif %}">
     
-            <div class="relative w-64 h-64 flex-shrink-0">
-                <canvas id="chart-node-global"></canvas>
-                
-                <div class="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                    <span id="global-chart-total-text" class="text-2xl font-extrabold text-gray-900 dark:text-white">—</span>
-                    <span class="text-gray-400 text-sm font-medium">Гривна (экв.)</span>
-                </div>
-            </div>
-
-            <div id="global-chart-legend" class="grid grid-cols-1 gap-0 lg:grid-cols-3 lg:gap-6 gap-0 w-full md:w-auto min-w-[200px]"> </div>
-
-        </div>
-        
-
-        <!-- Summary cards: deals, bought, sold, profit (visible to senior users) -->
-        <div class="grid gap-2 lg:gap-4 grid-cols-2 md:grid-cols-4 my-2">
-            <div class="border border-base-200 dark:border-base-700 rounded p-2 bg-white dark:bg-base-800 text-center">
-                <div class="text-sm text-gray-500">Количество сделок</div>
-                <div id="global-deals" class="text-2xl font-bold">{% if global_totals %}{{ global_totals.deals_count|default:0 }}{% else %}0{% endif %}</div>
-            </div>
-
-            <div class="border border-base-200 dark:border-base-700 rounded p-2 bg-white dark:bg-base-800 text-center">
-                <div class="text-sm text-gray-500">Купили всего (UAH)</div>
-                <div id="global-bought" class="text-2xl font-bold">{% if global_totals %}{{ global_totals.total_bought|floatformat:0 }}{% else %}0{% endif %}</div>
-            </div>
-
-            <div class="border border-base-200 dark:border-base-700 rounded p-2 bg-white dark:bg-base-800 text-center">
-                <div class="text-sm text-gray-500">Продали всего (UAH)</div>
-                <div id="global-sold" class="text-2xl font-bold">{% if global_totals %}{{ global_totals.total_sold|floatformat:0 }}{% else %}0{% endif %}</div>
-            </div>
-
-            <div class=" border border-green-700 rounded p-2 dark:bg-base-800 text-center">
-                <div class="text-sm text-gray-500">{% if selected_date == today %}Текущая прибыль{% else %}Общая прибыль{% endif %}</div>
-                <div id="global-profit" class="text-2xl font-bold text-green-700">{% if global_totals %}${{ global_totals.profit_usd|floatformat:0 }}{% else %}0{% endif %}</div>
-            </div>
-        </div>
+                                                <a href="{% url 'admin:wholesale_wholesaleorder_changelist' %}?shift__node__id={{ row_obj.node_id }}&date={{ selected_date|date:'Y-m-d' }}"
+                                                   class="node-tab text-xs font-semibold  transition-colors
+                                                           bg-white text-blue-600 border-gray-300 hover:border-primary-400
+                                                           dark:bg-base-800 dark:text-gray-300 dark:border-base-600"
+                                                   title="Все операции"> {{ cell }}
+                                                </a>
+                                        {% if row_obj.opened_today_by %}
+                                            <span class="text-xs font-normal text-gray-500 dark:text-gray-400">{{ row_obj.opened_today_by|join:", " }}</span>
+                                        {% endif %}
+                                    </td>
+                                {% else %}
+                                    <td class="bg-white dark:bg-base-800  p-1 whitespace-nowrap border border-base-300 dark:border-base-700 {% if not forloop.first %}text-right{% endif %}">
+                                        {{ cell }}
+                                    </td>
+                                {% endif %}
+                            {% endfor %}
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </section>
+        {% endif %}
 
         <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div class="inline-flex rounded-full border border-base-300 bg-white p-1 shadow-sm dark:border-base-700 dark:bg-base-800">
@@ -159,6 +286,8 @@ if ("serviceWorker" in navigator) {
                 {% if dashboard_view == 'exchange' %}Агрегация по обменникам{% else %}Детально по кассам{% endif %}
             </div>
         </div>
+
+    
 
         <div class="bg-white dark:bg-base-800 rounded-2xl">
             
@@ -178,14 +307,15 @@ if ("serviceWorker" in navigator) {
 
                     <tbody>
                         {% for row_obj in dashboard_balances.rows %}
-                            <tr class="border-b hover:bg-gray-50 dark:hover:bg-base-900"
+                            <tr class="border-b border-base-300 dark:border-base-700 hover:bg-gray-50 dark:hover:bg-base-900"
+                                data-row-kind="{{ row_obj.row_kind }}"
                                 {% if row_obj.node_id %}data-node="{{ row_obj.node_id }}"{% endif %}
                                 {% if row_obj.exchange_point_id %}data-exchange-point-id="{{ row_obj.exchange_point_id }}"{% endif %}
                                 {% if row_obj.exchange_point_name %}data-exchange-point-name="{{ row_obj.exchange_point_name }}"{% endif %}>
 
                                 {% for cell in row_obj.cells %}
                                     {% if forloop.first %}
-                                        <td class="sticky inset-0 p-0 whitespace-nowrap font-medium">
+                                        <td class="sticky inset-0 p-0 whitespace-nowrap bg-white dark:bg-base-800 font-medium {% if row_obj.row_kind == 'average' %}text-green-700{% endif %}">
                                             {% if row_obj.node_id %}
                                                 <a href="{% url 'admin:wholesale_wholesaleorder_changelist' %}?shift__node__id={{ row_obj.node_id }}&date={{ selected_date|date:'Y-m-d' }}"
                                                    class="node-tab text-xs font-semibold  transition-colors
@@ -193,17 +323,21 @@ if ("serviceWorker" in navigator) {
                                                            dark:bg-base-800 dark:text-gray-300 dark:border-base-600"
                                                    title="Все операции"> {{ cell }}
                                                 </a>
+                                                {% if row_obj.opened_today_by %}
+                                                    <span class="text-xs font-normal text-gray-500 dark:text-gray-400">{{ row_obj.opened_today_by|join:", " }}</span>
+                                                {% endif %}
                                             {% else %}
-                                                {{ cell }}
+                                                <span class="node-tab text-xs font-semibold  transition-colors  text-blue-600 border-gray-300 hover:border-primary-400
+                                                            dark:text-gray-300 dark:border-base-600">{{ cell }}</span>
                                             {% endif %}
                                         </td>
                                     {% else %}
-                                        <td class="p-1 whitespace-nowrap border border-base-300 dark:border-base-700 text-right">
+                                        <td class="p-1 whitespace-nowrap border border-base-300 dark:border-base-700 text-right {% if row_obj.row_kind == 'average' %}text-green-700{% endif %}">
                                             <span 
                                                 data-node="{{row_obj.node_id}}" 
-                                                data-currency="{{ dashboard_balances.headers|index:forloop.counter0|lower }}"
-                                                {% if dashboard_balances.headers|index:forloop.counter0 == "Сделки" %}data-deals{% endif %}
-                                                {% if dashboard_balances.headers|index:forloop.counter0 == "Прибыль" %}data-profit{% endif %}>
+                                                data-currency="{{ row_obj.cell_currency_codes|index:forloop.counter0|default:'' }}"
+                                                {% if row_obj.cell_currency_codes|index:forloop.counter0 == "deals" %}data-deals{% endif %}
+                                                {% if row_obj.cell_currency_codes|index:forloop.counter0 == "profit" %}data-profit{% endif %}>
                                                 {{ cell }}
                                             </span>
                                         </td>
@@ -248,6 +382,7 @@ if ("serviceWorker" in navigator) {
                                             dark:bg-base-800 dark:text-gray-300 dark:border-base-600" title="Все операции">
                                     🏦 {{ node.node_name}}
                                  </a>
+                                
                                                     
                             </div>
                         </div>
@@ -328,13 +463,18 @@ if ("serviceWorker" in navigator) {
 <div class="text-gray-500">Нет данных</div>
 
 {% endif %}
+{% if is_boss and global_totals %}
+    {{ global_totals|json_script:"dashboard-totals" }}
+{% endif %}
+
+</div>
 
 </div>
 
 
 
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels"></script>
+<script src="{% static 'unfold/js/chart/chart.js' %}"></script>
+<script src="{% static 'admin/js/chartjs-plugin-datalabels.js' %}"></script>
 
 <script>
 // Регистрируем плагин для процентов
@@ -354,6 +494,13 @@ const currencyColors = {
 
 function getColorForCurrency(code) {
     return currencyColors[code.toUpperCase()] || '#5f769c';
+}
+
+function escapeHtml(value){
+    return String(value ?? '')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 }
 
 function formatCompactNumber(value) {
@@ -455,12 +602,12 @@ function createOrUpdateDonut(node_id, total_uah, currencyBreakdownRaw) {
             }
 
             const itemHtml = `
-                <div class="flex items-center justify-between py-2">
+                <div class="flex items-center justify-between py-2" data-legend-currency="${currency}">
                     <div class="flex items-center gap-3">
                         <span class="flex items-center justify-center px-2.5 py-0.5 rounded-full text-sm font-bold text-white min-w-[44px]" style="background-color: ${color};">
                             ${percent}
                         </span>
-                        <span class="font-bold text-gray-700 dark:text-gray-300 text-xl">${displayName}</span>
+                        <span class="font-bold text-gray-700 dark:text-gray-300 text-xl">${escapeHtml(displayName)}</span>
                     </div>
                     <div class="flex flex-col items-end">
                         <span class="text-gray-800 dark:text-white text-2xl font-medium text-right">
@@ -504,7 +651,7 @@ function createOrUpdateDonut(node_id, total_uah, currencyBreakdownRaw) {
                 .filter(d => (d.currency || '').toUpperCase().startsWith('USD'))
                 .reduce((s, i) => s + (i.uah_equiv || 0), 0);
             if (uahIndex !== -1 && usdSum > 0) {
-                const uahChild = legendContainer.children[uahIndex];
+                const uahChild = legendContainer.querySelector('[data-legend-currency="UAH"]');
                 
                 const usdHtml = `
                     <div class="flex items-center justify-between py-2">
@@ -551,13 +698,14 @@ function createOrUpdateDonut(node_id, total_uah, currencyBreakdownRaw) {
     const offsetArray = new Array(data.length).fill(0);
     if (offsetArray.length > 0) offsetArray[0] = 0;
 
-    if(_charts[node_id]) {
+    if(_charts[node_id] && _charts[node_id].canvas === canvas) {
         _charts[node_id].data.labels = labels;
         _charts[node_id].data.datasets[0].data = data;
         _charts[node_id].data.datasets[0].backgroundColor = colors;
         _charts[node_id].data.datasets[0].offset = offsetArray;
         _charts[node_id].update();
     } else {
+        if(_charts[node_id]) _charts[node_id].destroy();
         const ctx = canvas.getContext('2d');
         _charts[node_id] = new Chart(ctx, {
             type: 'doughnut',
@@ -658,33 +806,46 @@ function tryUpdateDonutFromPayload(data){
     }
 }
 
-const protocol = window.location.protocol === "https:" ? "wss://" : "ws://";
+let dashboardSocket = null;
+let socketRetryDelay = 1000;
 
-const socket = new WebSocket(
-    protocol + window.location.host + "/ws/dashboard/global/"
-); 
+function runSafely(fn, data){
+    try { fn(data); } catch (e) { console.warn(fn.name + " failed:", e); }
+}
 
-socket.onopen = function() {
-   // console.log("WebSocket connected");
-};
+function handleDashboardMessage(data){
+    runSafely(updateBalances, data);
+    runSafely(updateUsd, data);
+    runSafely(updateCashier, data);
+    runSafely(updateNodeStats, data);
+    runSafely(updateGlobalTotals, data);
+    runSafely(updateAveragePurchaseRates, data.average_inventory_costs);
+    runSafely(tryUpdateDonutFromPayload, data);
+}
 
-socket.onmessage = function(event){
+function connectDashboardSocket(){
+    const protocol = window.location.protocol === "https:" ? "wss://" : "ws://";
+    dashboardSocket = new WebSocket(protocol + window.location.host + "/ws/dashboard/global/");
 
-    const data = JSON.parse(event.data);
+    dashboardSocket.onopen = function(){
+        socketRetryDelay = 1000;
+    };
 
-    updateBalances(data);
-    updateUsd(data);
-    updateCashier(data);
-    updateNodeStats(data); 
-    updateGlobalTotals(data);
-    // Обновляем диаграмму доли USD (если сервер прислал UAH-эквиваленты)
-    tryUpdateDonutFromPayload(data);
-    
-} 
+    dashboardSocket.onmessage = function(event){
+        let data;
+        try { data = JSON.parse(event.data); }
+        catch (e) { console.warn("Bad WS payload", e); return; }
+        handleDashboardMessage(data);
+    };
 
-socket.onclose = function() {
-    console.log("WebSocket closed");
-};
+    dashboardSocket.onclose = function(){
+        setTimeout(connectDashboardSocket, socketRetryDelay);
+        socketRetryDelay = Math.min(socketRetryDelay * 2, 30000);
+    };
+}
+
+connectDashboardSocket();
+
     
 
 function updateBalances(data){
@@ -694,20 +855,13 @@ function updateBalances(data){
     for(const currency in data.balances){
 
         const amount = data.balances[currency];
+        const code = currency.toLowerCase();
 
-        const el = document.querySelector(
-            `[data-node="${data.node_id}"][data-currency="${currency}"]`
+        const elements = document.querySelectorAll(
+            `[data-node="${data.node_id}"][data-currency="${code}"]`
         );
 
-        const usdTotal = document.querySelector(
-            `[data-node="${data.node_id}"][data-currency="usd_total"]`
-        );
-        if(el){
-
-            if (usdTotal) {
-                usdTotal.innerText = formatMoney(data.usd_total || 0);
-            }
-
+        elements.forEach(el => {
             el.innerText = new Intl.NumberFormat('uk-UA', {
                 minimumFractionDigits: 0,
                 maximumFractionDigits: 0
@@ -718,11 +872,60 @@ function updateBalances(data){
             setTimeout(()=>{
                 el.classList.remove("flash-update");
             },1000);
+        });
 
+        if(elements.length){
+            updateTableTotal(code);
             playSound();
         }
     }
+
+    if(data.usd_total !== undefined){
+        const usdTotalCells = document.querySelectorAll(
+            `[data-node="${data.node_id}"][data-currency="usd_total"]`
+        );
+        usdTotalCells.forEach(cell => {
+            cell.innerText = formatMoney(data.usd_total);
+        });
+        if(usdTotalCells.length){
+            updateTableTotal('usd_total');
+        }
+    }
 }
+
+function updateTableTotal(currency){
+    const totalCell = document.querySelector(
+        `table tbody tr[data-row-kind="total"] [data-currency="${currency}"]`
+    );
+    if(!totalCell) return;
+
+    const cells = document.querySelectorAll(
+        `table tbody tr[data-row-kind="node"] [data-currency="${currency}"], ` +
+        `table tbody tr[data-row-kind="exchange"] [data-currency="${currency}"]`
+    );
+    let total = 0;
+    cells.forEach(cell => {
+        const value = (cell.innerText || '').replace(/\s/g, '').replace(',', '.');
+        total += Number(value) || 0;
+    });
+    totalCell.innerText = formatMoney(total);
+}
+
+function updateAveragePurchaseRates(rates){
+    if(!rates) return;
+
+    const averageCells = document.querySelectorAll(
+        'table tbody tr[data-row-kind="average"] [data-currency]'
+    );
+    averageCells.forEach(cell => {
+        const code = cell.dataset.currency;
+        const rate = rates[code];
+        cell.innerText = rate === undefined
+            ? '—'
+            : Number(rate).toFixed(4).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    });
+}
+
 function formatMoney(v){
     return new Intl.NumberFormat('uk-UA', {
         minimumFractionDigits: 0,
@@ -748,8 +951,9 @@ function updateUsd(data){
     const oldRow = usdOld?.closest('[data-usd-row="old"]')
 
     const totalValue = data.usd_total || 0
-    const newValue = data.balances["usdnew"] || 0
-    const oldValue = data.balances["usdold"] || 0
+    const balances = data.balances || {};
+    const newValue = balances["usdnew"] || 0
+    const oldValue = balances["usdold"] || 0
 
     if(total){
         total.innerText = formatMoney(totalValue)
@@ -773,27 +977,17 @@ function updateUsd(data){
 }
 
 function updateCashier(data){
-    console.log("updateCashier:", data);
-    const el = document.querySelector(
-        `[data-node="${data.node_id}"][data-cashier]`
-    );
-    const phone = document.querySelector(`[data-node="${data.node_id}"][data-phone]`
-    );
+    const el = document.querySelector(`[data-node="${data.node_id}"][data-cashier]`);
+    const phone = document.querySelector(`[data-node="${data.node_id}"][data-phone]`);
 
     if(!el) return;
 
     if(data.cashier){
-     
         el.innerText = "🕒 " + data.opened_at + " | " + data.cashier;
-        phone.innerText = " 📞 " +  data.phone;
-
+        if(phone) phone.innerText = " 📞 " + data.phone;
     }else{
-
         el.innerText = "Нет активной смены";
-
     }
-
-
 }
 
 function updateGlobalTotals(data){
@@ -801,46 +995,28 @@ function updateGlobalTotals(data){
     const dealsEl = document.getElementById('global-deals');
     const boughtEl = document.getElementById('global-bought');
     const soldEl = document.getElementById('global-sold');
+    const boughtDetailsEl = document.getElementById('global-bought-details');
+    const soldDetailsEl = document.getElementById('global-sold-details');
 
-    if(!profitEl && !dealsEl && !boughtEl && !soldEl) return;
+    if(!profitEl && !dealsEl && !boughtEl && !soldEl && !boughtDetailsEl && !soldDetailsEl) return;
 
     // Prefer server-provided aggregated totals
     if(data.global_totals){
-        const profit = data.global_totals.profit || 0;
+        const profitUsd = data.global_totals.profit_usd || 0;
         const deals = data.global_totals.deals_count || 0;
         const bought = data.global_totals.total_bought || 0;
         const sold = data.global_totals.total_sold || 0;
+        const boughtDetails = `🤍$: ${formatMoney(data.global_totals.bought_usd_white || 0)} · 💙$: ${formatMoney(data.global_totals.bought_usd_blue || 0)} · €: ${formatMoney(data.global_totals.bought_eur || 0)}`;
+        const soldDetails = `🤍$: ${formatMoney(data.global_totals.sold_usd_white || 0)} · 💙$: ${formatMoney(data.global_totals.sold_usd_blue || 0)} · €: ${formatMoney(data.global_totals.sold_eur || 0)}`;
 
-        if(profitEl) profitEl.innerText = formatMoney(profit);
+        if(profitEl) profitEl.innerText = '$' + formatMoney(profitUsd);
         if(dealsEl) dealsEl.innerText = new Intl.NumberFormat('uk-UA').format(deals);
         if(boughtEl) boughtEl.innerText = formatMoney(bought);
         if(soldEl) soldEl.innerText = formatMoney(sold);
+        if(boughtDetailsEl) boughtDetailsEl.innerText = boughtDetails;
+        if(soldDetailsEl) soldDetailsEl.innerText = soldDetails;
         return;
     }
-
-    // Fallback: sum values from table cells with data-currency
-    let uahTotal = 0;
-    let usdTotal = 0;
-
-    const cells = document.querySelectorAll('table [data-currency]');
-    cells.forEach(el=>{
-        const cur = (el.getAttribute('data-currency')||'').toLowerCase();
-        let text = (el.innerText || el.textContent || '0').trim();
-        text = text.replace(/[^0-9\-,.]/g,'').replace(',', '.').replace(/\s/g,'');
-        const val = parseFloat(text) || 0;
-
-        if(cur.includes('uah')) uahTotal += val;
-        if(cur.includes('usd')) usdTotal += val;
-    });
-
-    // we no longer render global UAH/USD cards here; UI reads totals from server when available
-
-    // Profit: use server data when available
-    let profit = 0;
-    if(data.profit_total) profit = data.profit_total;
-    else if(data.totals && data.totals.profit) profit = data.totals.profit;
-
-    if(profitEl) profitEl.innerText = formatMoney(profit || 0);
 
 }
 
@@ -917,53 +1093,141 @@ function updateNodeStats(data){
         setTimeout(() => profitEl.classList.remove("flash-update"), 1000);
     }
 
+    updateTableTotal('deals');
+    updateTableTotal('profit');
+
     playSound();
 }
 </script>
 
 <script>
-// Инициализация графиков при загрузке страницы
-document.addEventListener("DOMContentLoaded", function() {
-    
-    // Функция для безопасного парсинга чисел из Django-шаблонов (учитывает запятые)
-    function parseLocalFloat(val) {
-        if (!val || val === 'None' || val === '') return 0;
-        return parseFloat(String(val).replace(',', '.')) || 0;
+function initializeDashboardChart() {
+    const dataElement = document.getElementById("dashboard-totals");
+    if (!dataElement) return;
+
+    try {
+        const totals = JSON.parse(dataElement.textContent);
+        let breakdown = totals.currency_breakdown || {};
+        if (typeof breakdown === "string") {
+            breakdown = JSON.parse(breakdown || "{}");
+        }
+        createOrUpdateDonut("global", Number(totals.usd_uah || 0), breakdown);
+    } catch (error) {
+        console.warn("Dashboard chart data could not be parsed:", error);
     }
+}
 
-    // 1. Инициализация глобального графика (если пользователь - senior)
-    {% if is_senior and global_totals %}
-        // Parse currency breakdown from template
-        const breakdownStr = '{{ global_totals.currency_breakdown|escapejs }}';
-        createOrUpdateDonut(
-            'global',
-            parseLocalFloat('{{ global_totals.total_uah|default:"0" }}'),
-            breakdownStr
-        );
-        const globalBreakdown = {% if global_totals.currency_breakdown %}{{ global_totals.currency_breakdown|safe }}{% else %}{}{% endif %};
-        
-        // Pass breakdown as the 3rd argument (not a number)
-        createOrUpdateDonut(
-            'global',
-            parseLocalFloat('{{ global_totals.usd_uah|default:"0" }}'),
-            globalBreakdown
-        );
-    {% endif %}
+document.addEventListener("DOMContentLoaded", initializeDashboardChart);
+document.addEventListener("dashboard:loaded", initializeDashboardChart);
 
-    // 2. Инициализация графиков для каждой кассы (если пользователь - не senior)
-    {% if not is_senior %}
-        {% for node in dashboard_balances %}
-            // For per-node initialization we only pass node_id and total_uah.
-            createOrUpdateDonut(
-                '{{ node.node_id }}',
-                parseLocalFloat('{{ node.usd_uah|default:"0" }}')
-            );
-        {% endfor %}
-    {% endif %}
-    
+document.addEventListener("DOMContentLoaded", async function() {
+    const dashboard = document.getElementById("dashboard-content");
+    if (!dashboard || dashboard.dataset.loading !== "true") return;
+
+    const url = new URL(dashboard.dataset.dashboardUrl, window.location.origin);
+    url.search = window.location.search;
+    url.searchParams.set("_dashboard_fragment", "1");
+
+    try {
+        const response = await fetch(url, {
+            credentials: "same-origin",
+            headers: { "X-Requested-With": "XMLHttpRequest" },
+        });
+        if (!response.ok) throw new Error(`Dashboard request failed: ${response.status}`);
+
+        const html = await response.text();
+        const loadedDocument = new DOMParser().parseFromString(html, "text/html");
+        const loadedDashboard = loadedDocument.getElementById("dashboard-content");
+        if (!loadedDashboard || loadedDashboard.dataset.loading === "true") {
+            throw new Error("Dashboard content was not returned");
+        }
+
+        dashboard.innerHTML = loadedDashboard.innerHTML;
+        dashboard.dataset.loading = "false";
+        document.dispatchEvent(new Event("dashboard:loaded"));
+    } catch (error) {
+        console.error(error);
+        dashboard.innerHTML = '<div role="alert" class="rounded border border-red-300 p-4 text-red-700 dark:border-red-700 dark:text-red-300">Не удалось загрузить дашборд. <button type="button" class="underline" onclick="window.location.reload()">Повторить</button></div>';
+    }
 });
 </script>
 <style>
+    .skeleton {
+  border-radius: .6rem;
+  background: linear-gradient(90deg, #202b3b 25%, #2b394b 50%, #202b3b 75%);
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.4s infinite linear;
+}
+
+.skeleton-overview {
+  min-height: 260px;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 16px;
+  border-radius: 6px;
+}
+
+.skeleton-chart {
+  width: 240px;
+  height: 240px;
+  flex: 0 0 240px;
+  border-radius: 50%;
+}
+
+.skeleton-legend {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(120px, 1fr));
+  gap: 18px;
+  flex: 1;
+}
+
+.skeleton-legend-item {
+    height: 3rem;
+}
+.skeleton-cards {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  margin: 1rem 0;
+}
+
+.skeleton-card {
+  height: 80px;
+}
+
+.skeleton-controls {
+  width: 300px;
+  height: 32px;
+  margin: 8px 0;
+}
+
+.skeleton-table {
+  display: grid;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.skeleton-row {
+  height: 34px;
+}
+
+@keyframes skeleton-shimmer {
+  to { background-position: -200% 0; }
+}
+
+@media (max-width: 700px) {
+  .skeleton-overview { 
+    min-height: 160px; 
+     flex-direction: column;
+    }
+.skeleton-legend {
+    grid-template-columns: 1fr;
+    width: 100%;
+}
+  .skeleton-chart { width: 280px; height: 280px; flex-basis: 280px; }
+  .skeleton-cards { grid-template-columns: repeat(2, 1fr); }
+}
 /* ✅ Добавляем эффект мигания для обновлённых значений */
 @keyframes flash {
     0%, 100% { 
@@ -978,8 +1242,7 @@ document.addEventListener("DOMContentLoaded", function() {
 }
  
 .flash-update {
-    animation: flashUpdate 1.6s ease-out;
-    animation-iteration-count: 2, 1;
+    animation: flash 1s ease-out;
 }
 </style>
 {% endblock %}

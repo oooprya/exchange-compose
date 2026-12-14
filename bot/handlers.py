@@ -1,6 +1,7 @@
 import aiohttp
 import asyncio
 import requests
+import re
 from loguru import logger
 from decimal import Decimal
 from datetime import datetime
@@ -15,13 +16,36 @@ from functions import orders, post_db
 
 from aiogram.types import ReplyKeyboardRemove
 from aiogram.exceptions import TelegramBadRequest
-from config import db, API_URL_CURRENCYS, API_BASE, USD_PATTERN, ADMIN_CHAT_ID, PATTERN, EUR_PATTERN, B_PATTERN, API_URL
+from config import db, API_URL_CURRENCYS, API_BASE, API_KEY, USD_PATTERN, ADMIN_CHAT_ID, PATTERN, EUR_PATTERN, B_PATTERN, API_URL, MANAGER_ORDER_GROUP_IDS, MANAGER_ORDER_CHAT_IDS
 from functions.all_fun import update_currency_usd, status_orders, parse_trade_message
 from allkeyboard.all_keyboard import get_armor, get_contact, kb_status_order, order_accepted
 from services.constants import ORDER_STATUS
+from services.manager_order_parser import parse_manager_operations
 
 
 router = Router()
+
+
+def manager_orders_url(path: str = ""):
+    from urllib.parse import urlsplit
+
+    parsed = urlsplit(API_BASE)
+    if parsed.scheme and parsed.netloc:
+        base = f"{parsed.scheme}://{parsed.netloc}"
+    else:
+        base = "http://api:8000"
+    return f"{base}/api/manager-orders{path}"
+
+
+def manager_requests_url(path: str = ""):
+    from urllib.parse import urlsplit
+
+    parsed = urlsplit(API_BASE)
+    if parsed.scheme and parsed.netloc:
+        base = f"{parsed.scheme}://{parsed.netloc}"
+    else:
+        base = "http://api:8000"
+    return f"{base}/api/manager-requests{path}"
 
 
 @router.business_message()
@@ -158,7 +182,15 @@ async def process_order_status(
 
 
 @logger.catch
-@router.callback_query()
+@router.callback_query(
+    ~F.data.startswith("manager_order_confirm:")
+    & ~F.data.startswith("manager_order_bonus:")
+    & ~F.data.startswith("manager_order_cancel:")
+    & ~F.data.startswith("manager_request_accept:")
+    & ~F.data.startswith("manager_request_complete:")
+    & ~F.data.startswith("manager_request_no_show:")
+    & ~F.data.startswith("manager_request_cancel:")
+)
 async def callbacks_all_trip(callback: types.CallbackQuery):
     """ Обработка callback Данных """
     logger.debug(callback.data)
@@ -469,8 +501,162 @@ async def channel_handler(msg: types.Message):
     await update_currency_usd(Decimal(buy), Decimal(sell))
 
 
+async def create_operation_draft(msg: types.Message, operations):
+    headers = {"Authorization": f"ApiKey {API_KEY}",
+               "Content-Type": "application/json"}
+    payload = {
+        "items": operations,
+        "source_text": msg.text,
+        "manager_telegram_id": str(msg.from_user.id),
+        "telegram_group_id": str(msg.chat.id),
+        "telegram_message_id": str(msg.message_id),
+    }
+    async with aiohttp.ClientSession(headers=headers) as session:
+        async with session.post(
+            manager_requests_url("/"), json=payload, timeout=15
+        ) as response:
+            data = await response.json()
+            if response.status >= 400:
+                await msg.reply(f"Не удалось сформировать предварительный заказ: {data.get('error', 'ошибка')}")
+                return None
+    return data
+
+
+@router.callback_query(F.data.startswith("manager_request_accept:"))
+async def accept_manager_request(callback: types.CallbackQuery):
+    request_id = callback.data.split(":", 1)[1]
+    headers = {"Authorization": f"ApiKey {API_KEY}"}
+    async with aiohttp.ClientSession(headers=headers) as session:
+        async with session.post(
+            manager_requests_url(f"/{request_id}/claim/"),
+            json={"telegram_user_id": str(callback.from_user.id)},
+            timeout=15,
+        ) as response:
+            data = await response.json()
+    if response.status >= 400:
+        await callback.answer(data.get("error", "Не удалось принять заявку"), show_alert=True)
+        return
+
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.answer(
+        f"Заявка #{request_id}. Ответьте на это сообщение фактической суммой для проведения.",
+        reply_markup=types.ForceReply(selective=True),
+    )
+    await callback.answer("Заявка закреплена за вами")
+
+
+@router.callback_query(F.data.startswith("manager_request_complete:"))
+async def complete_manager_request(callback: types.CallbackQuery):
+    request_id = callback.data.split(":", 1)[1]
+    headers = {"Authorization": f"ApiKey {API_KEY}"}
+    async with aiohttp.ClientSession(headers=headers) as session:
+        async with session.post(
+            manager_requests_url(f"/{request_id}/complete/"),
+            json={"telegram_user_id": str(callback.from_user.id)},
+            timeout=15,
+        ) as response:
+            data = await response.json()
+    if response.status >= 400:
+        await callback.answer(data.get("error", "Не удалось провести заявку"), show_alert=True)
+        return
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.answer(
+        f"Заявка #{request_id} проведена по зафиксированному курсу."
+    )
+    await callback.answer("Операция проведена")
+
+
+async def close_manager_request(callback: types.CallbackQuery, action: str):
+    _, request_id = callback.data.split(":", 1)
+    headers = {"Authorization": f"ApiKey {API_KEY}"}
+    async with aiohttp.ClientSession(headers=headers) as session:
+        async with session.post(
+            manager_requests_url(f"/{request_id}/{action}/"),
+            json={"telegram_user_id": str(callback.from_user.id)},
+            timeout=15,
+        ) as response:
+            data = await response.json()
+    if response.status >= 400:
+        await callback.answer(data.get("error", "Не удалось закрыть заявку"), show_alert=True)
+        return
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.answer("Заявка закрыта")
+
+
+@router.callback_query(F.data.startswith("manager_request_no_show:"))
+async def manager_request_no_show(callback: types.CallbackQuery):
+    await close_manager_request(callback, "no-show")
+
+
+@router.callback_query(F.data.startswith("manager_request_cancel:"))
+async def manager_request_cancel(callback: types.CallbackQuery):
+    await close_manager_request(callback, "cancel")
+
+
+@router.callback_query(F.data.startswith("manager_order_confirm:"))
+async def confirm_operation_batch(callback: types.CallbackQuery):
+    order_id = callback.data.split(":", 1)[1]
+    headers = {"Authorization": f"ApiKey {API_KEY}",
+               "Content-Type": "application/json"}
+    async with aiohttp.ClientSession(headers=headers) as session:
+        async with session.post(
+            manager_orders_url(f"/{order_id}/confirm/"),
+            json={},
+            timeout=15,
+        ) as response:
+            data = await response.json()
+
+    if response.status >= 400:
+        await callback.answer(data.get("error", "Не удалось подтвердить заказ"), show_alert=True)
+        return
+
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.answer(f"Заказ #{order_id} подтверждён и активирован.")
+    await callback.answer("Заказ активирован")
+
+
+@router.callback_query(F.data.startswith("manager_order_bonus:"))
+async def set_manager_order_bonus(callback: types.CallbackQuery):
+    _, order_id, item_id, bonus = callback.data.split(":")
+    headers = {"Authorization": f"ApiKey {API_KEY}",
+               "Content-Type": "application/json"}
+    async with aiohttp.ClientSession(headers=headers) as session:
+        async with session.post(
+            manager_orders_url(f"/{order_id}/items/{item_id}/"),
+            json={"bonus_percent": bonus},
+            timeout=15,
+        ) as response:
+            data = await response.json()
+    if response.status >= 400:
+        await callback.answer(data.get("error", "Не удалось изменить бонус"), show_alert=True)
+        return
+    await callback.answer(f"Бонус позиции: {bonus}%")
+
+
+@router.callback_query(F.data.startswith("manager_order_cancel:"))
+async def cancel_manager_order(callback: types.CallbackQuery):
+    order_id = callback.data.split(":", 1)[1]
+    headers = {"Authorization": f"ApiKey {API_KEY}",
+               "Content-Type": "application/json"}
+    async with aiohttp.ClientSession(headers=headers) as session:
+        async with session.post(
+            manager_orders_url(f"/{order_id}/cancel/"),
+            json={},
+            timeout=15,
+        ) as response:
+            data = await response.json()
+    if response.status >= 400:
+        await callback.answer(data.get("error", "Не удалось отменить заказ"), show_alert=True)
+        return
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.answer("Заказ отменён")
+
+
 @router.message()
 async def echo_handler(msg: types.Message):
+    logger.info(msg.chat.id)
+    logger.info(int(ADMIN_CHAT_ID) == msg.chat.id)
+
     if msg.contact:
         telephone = msg.contact.phone_number
 
@@ -489,7 +675,80 @@ async def echo_handler(msg: types.Message):
     if msg.text:
         text = msg.text.strip().lower()
 
+        if msg.reply_to_message and msg.reply_to_message.text:
+            request_match = re.search(
+                r"Заявка #(\d+)", msg.reply_to_message.text, re.IGNORECASE
+            )
+            if request_match:
+                request_id = request_match.group(1)
+                try:
+                    actual_amount = Decimal(
+                        text.replace(" ", "").replace(",", "."))
+                    headers = {"Authorization": f"ApiKey {API_KEY}"}
+                    async with aiohttp.ClientSession(headers=headers) as session:
+                        async with session.post(
+                            manager_requests_url(f"/{request_id}/amount/"),
+                            json={
+                                "telegram_user_id": str(msg.from_user.id),
+                                "actual_amount_currency": str(actual_amount),
+                            },
+                            timeout=15,
+                        ) as response:
+                            data = await response.json()
+                    if response.status >= 400:
+                        await msg.reply(data.get("error", "Не удалось провести заявку"))
+                    else:
+                        await msg.reply(
+                            f"Фактическая сумма сохранена: {actual_amount}. Провести по исходному курсу?",
+                            reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
+                                types.InlineKeyboardButton(
+                                    text="Провести операцию",
+                                    callback_data=f"manager_request_complete:{request_id}",
+                                )
+                            ]]),
+                        )
+                except Exception as exc:
+                    logger.exception(
+                        "Manager request completion failed: {}", exc)
+                    await msg.reply("Не удалось разобрать сумму. Отправьте сумму числом.")
+                return
+
+        if MANAGER_ORDER_GROUP_IDS and str(msg.chat.id) not in MANAGER_ORDER_GROUP_IDS:
+            return
+        if MANAGER_ORDER_CHAT_IDS and str(msg.from_user.id) not in MANAGER_ORDER_CHAT_IDS:
+            return
+
         logger.info(text)
+
+        operations = parse_manager_operations(text)
+        allowed_request_groups = MANAGER_ORDER_GROUP_IDS or {
+            str(ADMIN_CHAT_ID)}
+        if operations and str(msg.chat.id) in allowed_request_groups:
+            draft = await create_operation_draft(msg, operations)
+            if draft:
+                lines = ["Созданы заявки для кассиров:"]
+                keyboard_rows = []
+                for index, item in enumerate(draft["requests"], start=1):
+                    lines.append(
+                        f"{index}. #{item['id']} {item['order_type']} "
+                        f"{item['amount_currency']} {item['currency']} по {item['rate']} · {item['node']}"
+                    )
+                    keyboard_rows.append([
+                        types.InlineKeyboardButton(
+                            text=f"Неявка #{item['id']}",
+                            callback_data=f"manager_request_no_show:{item['id']}",
+                        ),
+                        types.InlineKeyboardButton(
+                            text=f"Отменить #{item['id']}",
+                            callback_data=f"manager_request_cancel:{item['id']}",
+                        ),
+                    ])
+                await msg.reply(
+                    "\n".join(lines),
+                    reply_markup=types.InlineKeyboardMarkup(
+                        inline_keyboard=keyboard_rows),
+                )
+            return
 
         match = PATTERN.match(text)
         if not match:

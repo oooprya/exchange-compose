@@ -7,18 +7,59 @@
 {% block object-tools %}
 
 
-{% if selected_node_type != "car" %}
-    {% if current_shift and selected_date == today  %}
-        <div class="pl-2 flex flex-wrap items-center gap-2">
-            <a href="{% url 'admin:close_shift' %}"
-            class="px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors bg-white text-gray-600 border-gray-300 hover:border-primary-400 dark:bg-base-800 dark:text-gray-300 dark:border-base-600"
-            title="Закрити зміну"
-            onclick="return window.confirm('ВНИМАНИЕ!\n\n\u0412\u042B \u0422\u041E\u0427\u041D\u041E \u0425\u041E\u0422\u0418\u0422\u0415 \u0421\u0424\u041E\u0420\u041C\u0418\u0420\u041E\u0412\u0410\u0422\u042C \u041E\u0422\u0427\u0415\u0422 \u0417\u0410 \u0414\u0415\u041D\u042C?');">
-            Закрити зміну
-            </a>
-        </div>
-    {% endif %}
+{% if is_senior %}
+<button type="button"
+        onclick="closeBonusMonth()"
+        class="px-3 py-1.5 rounded border transition-colors bg-white text-gray-600 border-gray-300 hover:border-primary-400 dark:bg-base-800 dark:text-gray-300 dark:border-base-600">
+    Закрыть месяц бонусов
+</button>
 {% endif %}
+
+{% if current_shift or can_view_all_deals %}
+<div class="hidden lg:flex items-center gap-2">
+           
+    <a href="?shift__node__id={{ selected_node_id }}&date={{ prev_date|date:'Y-m-d' }}" 
+    class="hidden lg:flex px-3 py-1.5 rounded border transition-colors
+            bg-white text-gray-600 border-gray-300 hover:border-primary-400
+            dark:bg-base-800 dark:text-gray-300 dark:border-base-600"
+    title="Предыдущая дата">
+        ←
+    </a> 
+    
+
+    <form method="get" class="inline">
+        <input 
+        type="hidden" 
+        name="shift__node__id" 
+        value="{{ selected_node_id }}">
+        <input type="date"
+            name="date"
+            value="{{ selected_date|date:'Y-m-d' }}"
+            onchange="this.form.submit()"
+            class="px-2 py-1.5 rounded border border-gray-300 dark:border-base-600
+                dark:bg-base-700 dark:text-gray-300
+                cursor-pointer hover:border-primary-400">
+    </form>
+
+    <a href="?shift__node__id={{ selected_node_id }}&date={{ next_date|date:'Y-m-d' }}"
+    class="{% if selected_date == today %}hidden{% else %}px-3 py-1.5 rounded border transition-colors
+            bg-white text-gray-600 border-gray-300 hover:border-primary-400
+            dark:bg-base-800 hidden lg:flex dark:text-gray-300 dark:border-base-600{% endif %} "
+    title="Следующая дата">
+        →
+    </a> 
+</div>
+{% endif %} 
+{% comment %} {% if current_shift and selected_date == today %}
+    <div class="pl-2 flex flex-wrap items-center gap-2">
+        <a href="{% url 'admin:close_shift' %}"
+        class="px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors bg-white text-gray-600 border-gray-300 hover:border-primary-400 dark:bg-base-800 dark:text-gray-300 dark:border-base-600"
+        title="Закрити зміну"
+        onclick="return window.confirm('ВНИМАНИЕ!\n\n\u0412\u042B \u0422\u041E\u0427\u041D\u041E \u0425\u041E\u0422\u0418\u0422\u0415 \u0421\u0424\u041E\u0420\u041C\u0418\u0420\u041E\u0412\u0410\u0422\u042C \u041E\u0422\u0427\u0415\u0422 \u0417\u0410 \u0414\u0415\u041D\u042C?');">
+        Закрити зміну
+        </a>
+    </div>
+{% endif %} {% endcomment %}
 
 
         
@@ -46,6 +87,144 @@
       });
     });
   </script>
+{% endif %}
+{% if manager_can_create_request or manager_requests or manager_request_is_cashier %}
+{% if manager_can_create_request %}
+    <section class="mb-5 border border-base-200 bg-white p-4 dark:border-base-700 dark:bg-base-800">
+    <h2 class="mb-3 text-lg font-semibold">Создать заявку клиенту</h2>
+    <form id="manager-request-create-form" class="mb-5 grid gap-3 md:grid-cols-6">
+        {% csrf_token %}
+        <select name="node" required class="rounded border border-base-300 bg-white px-3 py-2 dark:border-base-600 dark:bg-base-900 md:col-span-2">
+            <option value="">Касса</option>
+            {% for node in manager_request_nodes %}
+            <option value="{{ node.pk }}" {% if manager_request_node.pk == node.pk %}selected{% endif %}>
+                {{ node.name }}{% if node.exchange_point %} · {{ node.exchange_point.address }}{% endif %}
+            </option>
+            {% endfor %}
+        </select>
+        <select name="order_type" required class="rounded border border-base-300 bg-white px-3 py-2 dark:border-base-600 dark:bg-base-900">
+            <option value="buy">Купить</option>
+            <option value="sell">Продать</option>
+        </select>
+        <select name="currency" required class="rounded border border-base-300 bg-white px-3 py-2 dark:border-base-600 dark:bg-base-900">
+            <option value="">Валюта</option>
+            {% for currency in manager_request_currencies %}
+            <option value="{{ currency.pk }}">{{ currency.code|upper }}</option>
+            {% endfor %}
+        </select>
+        <input name="amount_currency" type="number" min="0.01" step="0.01" required placeholder="Сумма" class="rounded border border-base-300 bg-white px-3 py-2 dark:border-base-600 dark:bg-base-900">
+        <input name="rate" type="number" min="0.0001" step="0.0001" required placeholder="Курс" class="rounded border border-base-300 bg-white px-3 py-2 dark:border-base-600 dark:bg-base-900">
+        <input name="comment" type="text" placeholder="Комментарий" class="rounded border border-base-300 bg-white px-3 py-2 dark:border-base-600 dark:bg-base-900 md:col-span-4">
+        <button type="submit" {% if not manager_request_telegram_configured %}disabled{% endif %} class="rounded bg-primary-600 px-4 py-2 font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-50">Создать и отправить</button>
+    </form>
+    {% if not manager_request_nodes %}
+    <p class="mb-5 text-sm text-amber-700 dark:text-amber-400">Менеджеру не назначены активные кассы.</p>
+    {% elif not manager_request_telegram_configured %}
+    <p class="mb-5 text-sm text-amber-700 dark:text-amber-400">В backend не настроена Telegram-группа OPTOVAYAKASSA.</p>
+    {% endif %}
+    {% endif %}
+
+    {% if manager_requests %}
+    <h2 class="mb-3 text-lg font-semibold">Заявки по кассе</h2>
+    <div class="divide-y divide-base-200 dark:divide-base-700">
+        {% for manager_request in manager_requests %}
+        <article class="flex flex-col gap-3 py-3 md:flex-row md:items-center md:justify-between">
+            <div>
+                <p class="font-semibold">
+                    #{{ manager_request.pk }} · {{ manager_request.get_order_type_display }} {{ manager_request.amount_currency }} {{ manager_request.currency.code|upper }}×{{ manager_request.rate }}
+                </p>
+                <p class="text-sm text-gray-500">
+                    Менеджер: {{ manager_request.manager.user.get_full_name|default:manager_request.manager.user.username }}
+                    {% if manager_request.comment %} · {{ manager_request.comment }}{% endif %} {% if manager_request.cashier %} · Принял: {{ manager_request.cashier.user.get_full_name|default:manager_request.cashier.user.username }}{% endif %}
+                </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                {% if manager_request_is_cashier and not manager_request.cashier_id %}
+                <button type="button" data-base-url="{% url 'admin:wholesale_manager_request_action' request_id=manager_request.pk action='claim' %}" onclick="managerRequestAction(this, 'claim')" class="rounded border border-base-300 px-3 py-2 text-sm dark:border-base-600">Принять</button>
+                {% endif %}
+                {% if manager_request_is_cashier and manager_request.cashier_id == manager_request_actor_id %}
+                <input id="manager-request-amount-{{ manager_request.pk }}" type="number" min="0.01" step="0.01" value="{{ manager_request.actual_amount_currency|default:manager_request.amount_currency }}" aria-label="Фактическая сумма заявки {{ manager_request.pk }}" class="w-32 rounded border border-base-300 bg-white px-3 py-2 dark:border-base-600 dark:bg-base-900">
+                <button type="button" data-request-id="{{ manager_request.pk }}" data-base-url="{% url 'admin:wholesale_manager_request_action' request_id=manager_request.pk action='claim' %}" onclick="completeManagerRequest(this)" class="rounded bg-primary-600 px-3 py-2 text-sm font-medium text-white">Провести</button>
+                {% endif %}
+                {% if manager_request_is_manager or manager_request_is_cashier and not manager_request.cashier_id or manager_request_is_cashier and manager_request.cashier_id == manager_request_actor_id %}
+                <button type="button" data-base-url="{% url 'admin:wholesale_manager_request_action' request_id=manager_request.pk action='claim' %}" onclick="managerRequestAction(this, 'no-show')" class="rounded border border-red-300 px-3 py-2 text-sm text-red-700 dark:border-red-800 dark:text-red-400">Не было</button>
+                {% endif %}
+            </div>
+        </article>
+        {% endfor %}
+    </div>
+
+    </section>
+    {% endif %}
+<script>
+const managerRequestCreateForm = document.getElementById("manager-request-create-form");
+if (managerRequestCreateForm) {
+    managerRequestCreateForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const response = await fetch("{% url 'admin:wholesale_manager_request_create' %}", {
+            method: "POST",
+            headers: {"X-CSRFToken": "{{ csrf_token }}"},
+            body: new FormData(managerRequestCreateForm),
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+            alert(data.error || "Не удалось создать заявку");
+            return;
+        }
+        window.location.reload();
+    });
+}
+
+function managerRequestUrl(button, action) {
+    return button.dataset.baseUrl.replace(/claim\/$/, action + "/");
+}
+
+async function postManagerRequestAction(button, action, data = null) {
+    const response = await fetch(managerRequestUrl(button, action), {
+        method: "POST",
+        headers: {"X-CSRFToken": "{{ csrf_token }}"},
+        body: data,
+    });
+    const result = await response.json();
+    if (!response.ok || !result.success) {
+        throw new Error(result.error || "Не удалось обновить заявку");
+    }
+    return result;
+}
+
+async function managerRequestAction(button, action) {
+    button.disabled = true;
+    try {
+        await postManagerRequestAction(button, action);
+        window.location.reload();
+    } catch (error) {
+        alert(error.message);
+        button.disabled = false;
+    }
+}
+
+async function completeManagerRequest(button) {
+    const amount = document.getElementById(
+        "manager-request-amount-" + button.dataset.requestId
+    ).value;
+    const form = new FormData();
+    form.append("actual_amount_currency", amount);
+    button.disabled = true;
+    try {
+        await postManagerRequestAction(button, "amount", form);
+        await postManagerRequestAction(button, "complete");
+        window.location.reload();
+    } catch (error) {
+        alert(error.message);
+        button.disabled = false;
+    }
+}
+{% if manager_request_is_cashier %}
+window.setInterval(() => {
+    if (!document.hidden) window.location.reload();
+}, 30000);
+{% endif %}
+</script>
 {% endif %}
 <div  x-data="{ changeListWidth: window.innerWidth }"
     x-init="
@@ -174,10 +353,10 @@
 {% else  %}
 
   {% if selected_date != today %}
-    <div class="mb-4 p-3 bg-amber-50 border border-amber-200 text-amber-800 rounded-lg flex items-center justify-between shadow-sm dark:bg-amber-950/20 dark:border-amber-900/50 dark:text-amber-400">
+    <div class="px-3 py-1.5 rounded border transition-colors bg-white text-gray-600 border-gray-300 hover:border-primary-400 dark:bg-base-800 dark:text-gray-300 dark:border-base-600 mb-4 p-3 text-amber-800 rounded-lg flex items-center justify-between shadow-sm dark:bg-amber-950/20 dark:border-amber-900/50 dark:text-amber-400">
         <div class="flex items-center gap-2 text-base font-semibold">
             <span>⚠️</span>
-            <span>Вы просматриваете историю операций за завершенный день: <strong class="underline">{{ selected_date|date:"d.m.Y" }}</strong></span>
+            <span>Операции за: <strong class="underline">{{ selected_date|date:"d.m.Y" }}</strong></span>
         </div>
         <a href="?shift__node__id={{ selected_node_id }}&date={{ today|date:'Y-m-d' }}" 
            class="px-3 py-1 bg-amber-600 text-primary-700 dark:text-white hover:bg-amber-700 transition-colors text-xs font-bold rounded">
@@ -186,21 +365,21 @@
     </div>
   {% endif %}
 
-{% if current_shift or is_senior %}
+{% if current_shift or can_view_all_deals %}
   <div class="grid   {% if selected_date == today %}lg:grid-cols-4 gap-6{% endif %}">
  
     {# ── Левая часть ─────────────────────────────────────────────────────── #}
     <div class="lg:col-span-3 col-span-full">
 
-        
-        {# ── Переключатель касс для SENIOR ──────────────────────────────────── #}
-        {% if is_senior and all_nodes %}
+ 
+        {# ── Переключатель касс для SENIOR/MANAGER ──────────────────────────── #}
+        {% if can_view_all_deals and all_nodes %}
 
-            {% if is_senior and selected_node %}
+            {% if can_view_all_deals and selected_node %}
                 <h2 class="text-lg font-normal text-gray-500 ml-1 mb-4">{{ selected_node }}</h2>
             {% endif %}
 
-            <div class="flex flex-row items-center gap-2 mb-4 w-screen overflow-x-auto">
+            <div class="flex all_nodes flex-row items-center gap-2 mb-4 w-screen overflow-x-auto">
                 
         
                 {% for node in all_nodes %}
@@ -222,7 +401,7 @@
         {% endif %}
       {# ── конец переключателя ─────────────────────────────────────────────── #}
 
-        {% if current_shift and not is_senior %}
+        {% if current_shift and not can_view_all_deals %}
 
             <div class="flex gap-2 mb-3 justify-between items-center">
                 {% if selected_node %}
@@ -247,18 +426,25 @@
 
             </div>
             {% if selected_date == today %}
-            <div class="z-10 flex flex-row px-4 gap-4 justify-between fixed w-full left-0 bottom-0 lg:relative py-4 bg-white dark:bg-base-800 ">
+            <div class="{% if selected_node_type == "car" %}car{% endif %} flex flex-row px-4 gap-4 justify-between fixed w-full left-0 bottom-0 lg:relative py-4 bg-white dark:bg-base-800 ">
                 
                 <div class="flex flex-row font-medium w-full lg:gap-4 gap-2">
         
                     {% if selected_node_type == "car" %}
+                        <a href="exchange/?type=add&shift__node__id={{ selected_node_id }}" class="absolute top-0 flex border-2 dark:border-base-800 left-1 w-16 max-w-1/3 h-12 items-center justify-center rounded-full bg-green-600 text-2xl font-bold text-white">
+                            +
+                        </a>
                         <a href="exchange/?type=buy&shift__node__id={{ selected_node_id }}" class="flex w-full w-32 max-w-1/3 h-24 flex-1 flex-col items-center justify-center rounded-full bg-green-500 text-lg font-bold text-white shadow-[0_10px_30px_rgba(66,184,94,0.2)] active:scale-[0.98]">
                             <span class="text-2xl leading-none" aria-hidden="true">↙</span>
-                            Купить
+                            Купить - Приход
                         </a>
                         <a href="exchange/?type=sell&shift__node__id={{ selected_node_id }}" class="flex w-full w-32 max-w-1/3 h-24 flex-1 flex-col items-center justify-center rounded-full bg-red-500 text-lg font-bold text-white shadow-[0_10px_30px_rgba(244,67,77,0.2)] active:scale-[0.98]">
                             <span class="text-2xl leading-none" aria-hidden="true">↗</span>
-                            Продать
+                            Продать - Расход
+                        </a>
+
+                        <a href="exchange/?type=collect&shift__node__id={{ selected_node_id }}" class="absolute top-0 flex border-2 dark:border-base-800 w-16 max-w-1/3 h-12 items-center justify-center rounded-full bg-red-600 right-1 text-2xl font-bold text-white">
+                            -
                         </a>
                     {% else %}
                     <a href="exchange/?type=buy&shift__node__id={{ selected_node_id }}" class="font-medium flex group items-center gap-2 px-3 py-2 relative justify-center whitespace-nowrap cursor-pointer md:px-5 md:py-2.5 text-[14px]
@@ -283,6 +469,9 @@
                             ➖ <span class="hidden lg:flex">Расход</span>
 
                         </a>
+                        <a href="exchange/?type=exchange&shift__node__id={{ selected_node_id }}" class="flex items-center gap-3 px-4 py-2.5 text-sm text-primary-700 transition-colors dark:text-primary-400">
+                            ⇄ Обмен
+                        </a>
                         {% endif %}
                         <a href="exchange/?type=add&shift__node__id={{ selected_node_id }}" class="font-medium flex group items-center gap-2 px-3 py-2 relative justify-center whitespace-nowrap cursor-pointer md:px-5 md:py-2.5 text-[14px] border border-base-200 bg-white text-font-important-light dark:border-base-700 dark:bg-transparent dark:text-font-important-dark rounded hover:bg-emerald-100">▼<span class="hidden lg:flex">Подкрепление</span></a>
 
@@ -291,6 +480,8 @@
 
                     </div>
                 {% else %}
+                {% if selected_node_type != "car" %}
+                
                 <div x-data="{ open: false }" class="relative inline-block text-left">
                 
                     <button @click="open = !open" type="button" class="font-medium flex items-center {% if selected_node_type == "car" %}rounded-full w-32 h-24{% else %}{% endif %} z-50 gap-2 px-3 py-2 md:px-5 md:py-2.5 text-[14px] border border-base-200 bg-white text-font-important-light dark:border-base-700 dark:bg-transparent dark:text-font-important-dark rounded hover:bg-base-50 dark:hover:bg-base-800 transition-colors">
@@ -308,29 +499,42 @@
                         x-transition:leave="transition ease-in duration-75"
                         x-transition:leave-start="transform opacity-100 scale-100"
                         x-transition:leave-end="transform opacity-0 scale-95"
-                        class="absolute right-0 more-btn button-0 lg:top-0 z-50 mt-2 w-48 origin-top-right rounded-md border border-base-200 bg-white shadow-lg dark:border-base-700 dark:bg-base-900 py-1"
+                        class="absolute right-0 more-btn button-0 lg:top-0 z-50 mt-2 w-52 origin-top-right rounded-md border border-base-200 bg-white shadow-lg dark:border-base-700 dark:bg-base-900 py-1"
                         style="display: none;">
 
                         <!-- Элементы меню -->
                         {% if selected_node_type != "desk" %}
-                        <a href="exchange/?type=in&shift__node__id={{ selected_node_id }}" class="flex items-center gap-3 px-4 {% if selected_node_type == "car" %}w-40 h-24{% else %}{% endif %} py-2.5 text-sm text-font-important-light dark:text-font-important-dark hover:bg-emerald-50 dark:hover:bg-emerald-900/20 transition-colors">
+                        <a href="exchange/?type=in&shift__node__id={{ selected_node_id }}" class="flex items-center gap-3 px-4 py-2.5 text-sm text-green-700 dark:hover:bg-emerald-900/20 transition-colors">
                             ➕ Приход
                         </a>
 
-                        <a href="exchange/?type=out&shift__node__id={{ selected_node_id }}" class="flex items-center gap-3 px-4 {% if selected_node_type == "car" %}w-40 h-24{% else %}{% endif %} py-2.5 text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors">
+                        <a href="exchange/?type=out&shift__node__id={{ selected_node_id }}" class="flex items-center gap-3 px-4 py-2.5 text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors">
                             ➖ Расход
                         </a>
                         {% endif %}
 
-                        <a href="exchange/?type=add&shift__node__id={{ selected_node_id }}" class="flex items-center gap-3 px-4 {% if selected_node_type == "car" %}w-40 h-24{% else %}{% endif %} py-2.5 text-sm text-font-important-light dark:text-font-important-dark hover:bg-emerald-50 dark:hover:bg-emerald-900/20 transition-colors">
-                            ▼ Подкрепление
+                        <a href="exchange/?type=add&shift__node__id={{ selected_node_id }}" class="flex items-center gap-3 px-4 py-2.5 text-sm text-green-700 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 transition-colors">
+                            ↓ Подкрепление
+                        </a>
+                        <a href="exchange/?type=mult_add&shift__node__id={{ selected_node_id }}" class="flex items-center gap-3 px-4 py-2.5 text-sm text-green-700 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 transition-colors">
+                            ⇊ Мульти-Подкрепление
                         </a>
 
-                        <a href="exchange/?type=collect" class="flex items-center gap-3 px-4 py-2.5 text-sm text-blue-600 {% if selected_node_type == "car" %}w-40 h-24{% else %}{% endif %} dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors">
-                            🔺 Инкассация
+                        <a href="exchange/?type=collect" class="flex items-center gap-3 px-4 py-2.5 text-sm text-red-600 transition-colors">
+                            ↑ Инкассация
+                        </a>
+                        <a href="exchange/?type=mult_collect" class="flex items-center gap-3 px-4 py-2.5 text-sm text-red-600 transition-colors">
+                            ⇈ Мульти-Инкассация
+                        </a>
+                        <a href="exchange/?type=exchange&shift__node__id={{ selected_node_id }}" class="flex items-center gap-3 px-4 py-2.5 text-sm text-primary-700 transition-colors dark:text-primary-400">
+                            ⇄ Обмен
+                        </a>
+                        <a href="exchange/?type=debt&shift__node__id={{ selected_node_id }}" class="flex items-center gap-3 px-4 py-2.5 text-sm text-amber-700 transition-colors dark:text-amber-400">
+                            Долг клиенту
                         </a>
                     </div>
                 </div>
+                {% endif %}
                 {% endif %}
 
                 
@@ -341,28 +545,32 @@
         {% endif %}
         
         {% block result_list %}
-
-        <!-- Контейнер для мобильной версии -->  
-        <div class="flex flex-col lg:hidden {% if not is_senior %}result_orders_list{% endif %} dark:bg-base-900">
-
+        
+        <!-- Контейнер для мобильной версии -->
+        <div class="flex flex-col lg:hidden {% if not can_view_all_deals %}result_orders_list{% endif %} dark:bg-base-900">
+            
                 <div class="flex flex-row justify-between px-3">
                     <h1 class="mt-1 text-xl font-bold tracking-tight">Остатки</h1>
                 
-                {% if current_shift or is_senior %}
+                {% if current_shift or can_view_all_deals %}
                     <div class="flex items-center gap-2">
+                        <a href="?shift__node__id={{ selected_node_id }}&date={{ prev_date|date:'Y-m-d' }}" 
+                        class="px-3 py-1.5 rounded border transition-colors bg-white text-gray-600 border-gray-300 hover:border-primary-400 dark:bg-base-800 dark:text-gray-300 dark:border-base-600"
+                        title="Предыдущая дата">
+                            ←
+                        </a> 
                         <button type="button"
                                 onclick="openDatePicker('mobile-date-picker')"
                                 class="flex h-10 w-10 items-center justify-center rounded-full bg-slate-800 text-gray-900 dark:text-white hover:bg-slate-700"
                                 aria-label="Выбрать дату"
                                 title="Выбрать дату">
-                                {% include "admin/wholesale/icons/calendar.svg" %}
+                                <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <rect x="3" y="5" width="18" height="16" rx="2" />
+                                    <path d="M16 3v4M8 3v4M3 11h18" />
+                                </svg>
                         </button>
                             
-                        <a href="?shift__node__id={{ selected_node_id }}&date={{ prev_date|date:'Y-m-d' }}" 
-                        class="hidden lg:flex px-3 py-1.5 rounded border transition-colors bg-white text-gray-600 border-gray-300 hover:border-primary-400 dark:bg-base-800 dark:text-gray-300 dark:border-base-600"
-                        title="Предыдущая дата">
-                            ←
-                        </a> 
+                        
 
                                             
 
@@ -384,15 +592,15 @@
                         <a href="?shift__node__id={{ selected_node_id }}&date={{ next_date|date:'Y-m-d' }}"
                         class="{% if selected_date == today %}hidden{% else %}px-3 py-1.5 rounded border transition-colors
                                 bg-white text-gray-600 border-gray-300 hover:border-primary-400
-                                dark:bg-base-800 hidden lg:flex dark:text-gray-300 dark:border-base-600{% endif %} "
+                                dark:bg-base-800 dark:text-gray-300 dark:border-base-600{% endif %} "
                         title="Следующая дата">
                             →
                         </a> 
-                    </div>
-                {% endif %}
+                                </div>
+                            {% endif %} 
+                           
+                </div>
 
-            </div>
-           
             <div class="orders_list_table w-screen overflow-x-auto border-y dark:border-base-600 ">
                 <table class="min-w-max w-full border-collapse text-left">
                     <thead class="bg-white z-10 text-xs font-semibold text-slate-400 sticky top-0 dark:bg-base-800" >
@@ -404,7 +612,9 @@
                             {% for column in operation_columns %}
                             <th class="border-l dark:border-base-600 px-1 py-2 text-right">{{ column.title }}</th>
                             {% endfor %}
+                            {% if not can_view_all_deals %}
                             <th class="border-l dark:border-base-600 px-2 py-2 text-right">Действия</th>
+                            {% endif %}
                         </tr>
                     </thead>
                 <tbody class="divide-y divide-base-200 text-base dark:divide-base-800">
@@ -413,7 +623,7 @@
 
                     
                     <tr class="{% if obj.is_reversed %}opacity-50 line-through{% endif %} bg-gray-200 text-base-900 dark:text-base-400 dark:bg-base-900 data-row  group first-row border-b border-base-200  dark:border-base-800 relative">
-                        <td class="px-2 whitespace-nowrap font-semibold dark:border-base-600">
+                        <td class="whitespace-nowrap font-semibold dark:border-base-600">
                             <span class="font-mono p-font-mono">{{forloop.counter}}</span> 
                             {% if row.is_morning %}
                                 На утро
@@ -421,22 +631,23 @@
 
                             {% elif obj.order_type == "buy" %}
                                 <span class="font-mono p-font-mono rounded bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400">к</span> 
-                                <span class="compact-number">  {{ obj.amount_currency|floatformat:0 }}</span> x {{ obj.rate.normalize }}
+                                <span class="compact-number"> {{ obj.amount_currency|floatformat:0 }}</span> <span class="text-xs font-normal">{{ obj.currency.short_name }}</span> x {{ obj.rate.normalize }}
                             {% elif obj.order_type == "sell" %}
                                 <span class="font-mono p-font-mono rounded bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400">п</span> 
-                                <span class="compact-number"> {{ obj.amount_currency|floatformat:0 }}</span> x {{ obj.rate.normalize }}
+                                <span class="compact-number"> {{ obj.amount_currency|floatformat:0 }}</span> <span class="text-xs font-normal">{{ obj.currency.short_name }}</span> x {{ obj.rate.normalize }}
                                     
                             {% elif obj.order_type == "in" %}
-                                <span class="font-mono p-font-mono rounded bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400">+</span> <span class="compact-number">{{ obj.amount_currency|floatformat:0 }}</span>
+                                <span class="font-mono p-font-mono rounded bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400">+</span> <span class="compact-number">{{ obj.amount_currency|floatformat:0 }}</span> <span class="text-xs font-normal">{{ obj.currency.short_name }}</span>
                             {% elif obj.order_type == "out" %}
-                                <span class="text-red-600">-</span> <span class="compact-number">{{ obj.amount_currency|floatformat:0 }}</span>
+                                <span class="text-red-600">-</span> <span class="compact-number">{{ obj.amount_currency|floatformat:0 }}</span> <span class="text-xs font-normal">{{ obj.currency.short_name }}</span>
                             {% elif obj.order_type == "collect" %}
-                                <span class="text-red-600">⬆</span>
+                                <span class="text-red-600">⬆</span> <span class="compact-number">{{ obj.amount_currency|floatformat:0 }}</span> <span class="text-xs font-normal">{{ obj.currency.short_name }}</span>
                             {% elif obj.order_type == "add" %}
-                                <span class="font-mono p-font-mono rounded bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400">⬇</span>
+                                <span class="font-mono p-font-mono rounded bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400">⬇</span><span class="compact-number">{{ obj.amount_currency|floatformat:0 }}</span> <span class="text-xs font-normal">{{ obj.currency.short_name }}</span>
                             {% endif %}
+
                                 {% if obj.comment %}
-                                    <span class="text-xs font-normal text-blue-600 dark:text-blue-400">{{ obj.comment }}</span>
+                                    <span class="comment font-normal text-blue-600 dark:text-blue-400">{{ obj.comment }}</span>
                                 {% endif %}
                             </td>
                             
@@ -450,7 +661,7 @@
                             <td class="border-l px-2 text-right tabular-nums dark:border-base-600">{{ balance.value|floatformat:0 }}</td>
                         {% endfor %}
                         <td class="px-2 text-right dark:border-base-600">
-                            {% if obj and not is_senior and obj.can_reverse and not obj.is_reversed %}
+                            {% if obj and not can_view_all_deals and obj.can_reverse and not obj.is_reversed %}
                                           <a href="{% url 'admin:reverse_order' order_id=obj.pk %}"
                                               onclick="openReverseModal(event, this.href)"
                                    class="inline-flex px-4 items-center justify-center rounded-full bg-red-100 text-red-600"
@@ -477,20 +688,21 @@
 
     {# ── конец левой части ───────────────────────────────────────────────── #}
  
-    {% if selected_date == today %}
+    
+    {% if not is_manager %} 
     {# ── Правая часть: баланс ─────────────────────────────────────────────── #}
     <div id="balance-overlay" class="fixed inset-0 bg-black/50 z-40 lg:hidden hidden"></div>
-
-    <div id="balance-drawer" 
-        class="bg-white border hidden lg:flex flex-col leading-none z-0 py-1 lg:translate-x-full rounded shadow-lg w-80 dark:bg-base-800 dark:border-base-700 shadow-xl transform lg:static lg:translate-x-0 lg:w-auto"
+    <div id="balance-drawer" class="bg-white border hidden lg:flex flex-col leading-none z-0 py-1 lg:translate-x-full rounded shadow-lg w-80 dark:bg-base-800 dark:border-base-700 shadow-xl transform lg:static lg:translate-x-0 lg:w-auto"
         x-data="{ tab: 'current' }"> 
         <div class="flex justify-between items-center mb-2 mx-1 px-3 py-1.5 border-b dark:border-base-700">
             <p class="font-semibold text-gray-800 dark:text-gray-200">
-                📊 
+                📊 Баланс
                 {% if selected_node_type == "safe" %}
-                    Баланс Сейфа
+                    Сейфа
+                {% elif selected_node_type == "car" %}
+                    car
                 {% else %}
-                    Баланс кассы
+                    кассы
                 {% endif %}
             </p>
             <button id="close-balance" class="lg:hidden text-gray-500 hover:text-red-500">×</button>
@@ -499,11 +711,13 @@
         
 
         <div class="flex px-3 mb-2 space-x-2">
-            <button @click="tab = 'current'" 
-                    :class="tab === 'current' ? 'bg-primary-100 text-primary-700 border-primary-300 dark:bg-primary-900/30 dark:text-primary-400' : 'bg-gray-50 text-gray-500 border-gray-200 hover:bg-gray-100 dark:bg-base-700 dark:border-base-600'"
-                    class="flex-1 py-1.5 text-xs font-semibold border rounded transition-colors duration-200">
-                Текущий
-            </button>
+            {% if selected_date == today %}
+                <button @click="tab = 'current'" 
+                        :class="tab === 'current' ? 'bg-primary-100 text-primary-700 border-primary-300 dark:bg-primary-900/30 dark:text-primary-400' : 'bg-gray-50 text-gray-500 border-gray-200 hover:bg-gray-100 dark:bg-base-700 dark:border-base-600'"
+                        class="flex-1 py-1.5 text-xs font-semibold border rounded transition-colors duration-200">
+                    Текущий
+                </button>
+            {% endif %}
             <button @click="tab = 'morning'" 
                     :class="tab === 'morning' ? 'bg-primary-100 text-primary-700 border-primary-300 dark:bg-primary-900/30 dark:text-primary-400' : 'bg-gray-50 text-gray-500 border-gray-200 hover:bg-gray-100 dark:bg-base-700 dark:border-base-600'"
                     class="flex-1 py-1.5 text-xs font-semibold border rounded transition-colors duration-200">
@@ -572,8 +786,9 @@
 
       </div>
       {# ── конец правой части ────────────────────────────────────────────── #}
-      {% endif %}
     </div>
+    {% endif %}
+    
     {# ── конец grid ──────────────────────────────────────────────────────── #} 
 
     {% endif %}{# current_shift #}
@@ -583,8 +798,32 @@
 
 </div>
 
+<div id="deal-modal"
+     class="fixed inset-0 z-50 hidden items-center justify-center bg-white/80 px-4 dark:bg-base-900/80 backdrop-blur-xs"
+     onclick="closeDealModal(event)">
+    <div class="w-full max-w-md rounded-lg bg-white p-6 shadow-2xl dark:bg-gray-900"
+         onclick="event.stopPropagation()">
+        <h3 class="text-center text-xl font-semibold text-gray-900 dark:text-white">
+            Моя сделка №<span id="deal-modal-order-id"></span>
+        </h3>
+        <p class="mt-2 text-center text-sm text-gray-500 dark:text-gray-400">Выберите тип сделки</p>
+        <div class="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <button type="button" data-deal-type="cold" onclick="chooseDealType(this)"
+                    class="rounded border border-blue-200 bg-blue-50 px-4 py-4 text-sm font-semibold text-blue-700 transition hover:bg-blue-100 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-blue-300">
+                Холодная <span class="mt-1 block text-lg">5%</span>
+            </button>
+            <button type="button" data-deal-type="hot" onclick="chooseDealType(this)"
+                    class="rounded border border-orange-200 bg-orange-50 px-4 py-4 text-sm font-semibold text-orange-700 transition hover:bg-orange-100 dark:border-orange-900/50 dark:bg-orange-950/30 dark:text-orange-300">
+                Горячая <span class="mt-1 block text-lg">10%</span>
+            </button>
+        </div>
+        <button type="button" onclick="closeDealModal()"
+                class="mt-4 w-full rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 dark:border-gray-700 dark:text-gray-300">Отмена</button>
+    </div>
+</div>
+
 <div id="reverse-modal"
-     class="fixed inset-0 z-[9999] hidden fixed bg-white/80 dark:bg-base-900/80 backdrop-blur-xs flex items-center justify-center"
+     class="fixed inset-0 z-50 hidden fixed bg-white/80 dark:bg-base-900/80 backdrop-blur-xs flex items-center justify-center"
      onclick="closeReverseModal(event)">
 
     <div class="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl dark:bg-gray-900"
@@ -616,13 +855,13 @@
 
         <div class="mt-6 flex justify-center gap-3">
 
-            <button type="button"
+            <button type="button" 
                     onclick="closeReverseModal()"
                     class="rounded-lg border border-gray-300 px-4 py-2 rounded text-sm font-medium text-gray-700 transition hover:bg-gray-100 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800">
                 Скасувати
             </button>
 
-            <button type="button"
+            <button type="button" 
                     id="reverse-confirm-button"
                     onclick="confirmReverse()"
                     class="rounded-lg bg-red-600 px-4 py-2 text-sm rounded font-medium text-white transition hover:bg-red-700">
@@ -636,6 +875,131 @@
 
 
 <script>
+let dealModalUrl = null;
+
+function openDealModal(button) {
+    dealModalUrl = button.dataset.url;
+    document.getElementById("deal-modal-order-id").textContent = button.dataset.order;
+    const modal = document.getElementById("deal-modal");
+    modal.classList.remove("hidden");
+    modal.classList.add("flex");
+    document.body.classList.add("overflow-hidden");
+}
+
+function closeDealModal(event = null) {
+    if (event && event.target !== event.currentTarget) return;
+    const modal = document.getElementById("deal-modal");
+    modal.classList.add("hidden");
+    modal.classList.remove("flex");
+    document.body.classList.remove("overflow-hidden");
+    dealModalUrl = null;
+}
+
+async function chooseDealType(button) {
+    if (!dealModalUrl) return;
+    const form = new FormData();
+    form.append("deal_type", button.dataset.dealType);
+    button.disabled = true;
+
+    try {
+        const response = await fetch(dealModalUrl, {
+            method: "POST",
+            headers: {"X-CSRFToken": "{{ csrf_token }}"},
+            body: form,
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+            alert(data.error || "Не удалось закрепить сделку");
+            button.disabled = false;
+            return;
+        }
+        window.location.reload();
+    } catch (error) {
+        alert("Ошибка сети, попробуйте снова");
+        button.disabled = false;
+    }
+}
+
+async function finalizeDeal(button) {
+    const actualProfit = window.prompt("Введите фактическую прибыль сделки в UAH:");
+    if (actualProfit === null || actualProfit.trim() === "") return;
+
+    const form = new FormData();
+    form.append("actual_profit", actualProfit);
+
+    try {
+        const response = await fetch(button.dataset.url, {
+            method: "POST",
+            headers: {"X-CSRFToken": "{{ csrf_token }}"},
+            body: form,
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+            alert(data.error || "Не удалось пересчитать бонус");
+            return;
+        }
+        window.location.reload();
+    } catch (error) {
+        alert("Ошибка сети, попробуйте снова");
+    }
+}
+
+async function closeBonusMonth() {
+    const yearValue = window.prompt("Год месяца для закрытия:", new Date().getFullYear());
+    if (yearValue === null) return;
+    const monthValue = window.prompt("Номер месяца (1-12):", new Date().getMonth() + 1);
+    if (monthValue === null) return;
+
+    const form = new FormData();
+    form.append("year", yearValue);
+    form.append("month", monthValue);
+
+    try {
+        const response = await fetch("{% url 'admin:wholesale_close_bonus_month' %}", {
+            method: "POST",
+            headers: {"X-CSRFToken": "{{ csrf_token }}"},
+            body: form,
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+            alert(data.error || "Не удалось закрыть месяц");
+            return;
+        }
+        alert("Месяц закрыт. Ведомостей: " + data.count);
+    } catch (error) {
+        alert("Ошибка сети, попробуйте снова");
+    }
+}
+
+async function takeDeal(select) {
+    const dealType = select.value;
+    if (!dealType) return;
+
+    const form = new FormData();
+    form.append("deal_type", dealType);
+
+    select.disabled = true;
+    try {
+        const response = await fetch(select.dataset.url, {
+            method: "POST",
+            headers: {"X-CSRFToken": "{{ csrf_token }}"},
+            body: form,
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+            alert(data.error || "Не удалось закрепить сделку");
+            select.value = "";
+            select.disabled = false;
+            return;
+        }
+        window.location.reload();
+    } catch (error) {
+        alert("Ошибка сети, попробуйте снова");
+        select.value = "";
+        select.disabled = false;
+    }
+}
+
 function openDatePicker(id) {
     const picker = document.getElementById(id);
     if (!picker) return;
@@ -714,8 +1078,6 @@ document.addEventListener("DOMContentLoaded", function() {
         const units = [
             { threshold: 1000000000000, suffix: 'трлн' },
             { threshold: 1000000000, suffix: 'млрд' },
-            { threshold: 1000000, suffix: 'м' },
-            { threshold: 1000, suffix: 'т' },
         ];
 
         if (!Number.isFinite(number)) return value;

@@ -1,4 +1,4 @@
-// Парсинг кросс-курса с приоритетом usd
+// DEV Парсинг кросс-курса с приоритетом usd
 function parseCrossRate(code) {
     if (!code || typeof code !== "string") return null;
 
@@ -35,6 +35,24 @@ function isOptionCross(option) {
     return !!(code && code.includes('-'));
 }
 
+function normalizeAmount(value) {
+    return value.replace(/[\s\u00a0\u202f]/g, "").replace(",", ".");
+}
+
+function parseAmount(value) {
+    const amount = Number(normalizeAmount(value || ""));
+    return Number.isFinite(amount) ? amount : 0;
+}
+
+function formatAmount(value) {
+    const normalized = normalizeAmount(value);
+    const match = normalized.match(/^(-?)(\d+)(\.\d*)?$/);
+    if (!match) return value;
+
+    const [, sign, integer, fraction = ""] = match;
+    return sign + integer.replace(/\B(?=(\d{3})+(?!\d))/g, " ") + fraction;
+}
+
 document.addEventListener("DOMContentLoaded", function () {
     const form = document.getElementById('exchange-form');
     const button = document.getElementById('exchange-submit');
@@ -46,7 +64,12 @@ document.addEventListener("DOMContentLoaded", function () {
     const balanceEl = document.getElementById("current-balance");
     const amountInput = document.getElementById("amount");
     const rateInput = document.getElementById("rate");
+    const rateLabel = document.getElementById("rate-label");
     const configElement = document.getElementById("exchange-form-config");
+    const isCollector = configElement?.dataset.isCollector === "1";
+    const orderTypeInput = document.querySelector('[name="order_type"]');
+    const commentInput = document.getElementById("comment");
+    const commentLabel = document.getElementById("comment-label");
     const balanceUrl = configElement?.dataset.balanceUrl || "/admin/wholesale/get-balance/";
     const collectionBalances = document.querySelectorAll(".collection-balance");
     document.querySelectorAll(".collection-balance-amount").forEach((amount) => {
@@ -58,9 +81,27 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     });
 
-     if (!form || !button) {
+    if (!form || !button) {
         return;
     }
+
+    function updateCommentRequirement() {
+        const orderType = orderTypeInput?.value;
+        const isMovement = ["in", "out", "add"].includes(orderType);
+        const isTradeWithoutRate = ["buy", "sell"].includes(orderType) && !rateInput?.value.trim();
+        if (orderType === "exchange") {
+            if (commentInput) commentInput.required = false;
+            commentLabel?.classList.remove("required");
+            return;
+        }
+        if (commentInput) {
+            commentInput.required = isMovement || isTradeWithoutRate;
+        }
+        commentLabel?.classList.toggle("required", isMovement || isTradeWithoutRate);
+    }
+
+    rateInput?.addEventListener("input", updateCommentRequirement);
+    updateCommentRequirement();
 
     let submitted = false;
 
@@ -70,6 +111,10 @@ document.addEventListener("DOMContentLoaded", function () {
         if (submitted) {
             event.preventDefault();
             return;
+        }
+
+        if (amountInput) {
+            amountInput.value = normalizeAmount(amountInput.value);
         }
 
         submitted = true;
@@ -88,27 +133,52 @@ document.addEventListener("DOMContentLoaded", function () {
 
     });
 
+    if (amountInput) {
+        amountInput.addEventListener("focus", function () {
+            amountInput.value = normalizeAmount(amountInput.value);
+        });
+        amountInput.addEventListener("blur", function () {
+            amountInput.value = formatAmount(amountInput.value);
+        });
+    }
+
     function updateCrossRateUI(currencyId) {
         const selectedOption = currencyField.querySelector(`option[value="${currencyId}"]`);
         const code = selectedOption?.getAttribute('data-code');
         const orderType = document.querySelector('[name="order_type"]').value;
 
         const crossInfo = code ? parseCrossRate(code) : null;
+        form.classList.toggle("exchange-form--cross", Boolean(crossInfo));
         const uahEquiv = document.getElementById("uah-equiv");
         const crossEquiv = document.getElementById("cross-equiv");
         const balanceCurrencyLabel = document.getElementById("balance-currency-label");
         const baseCurrencySelectWrapper = document.getElementById("base-currency-select-wrapper");
 
-        if (crossInfo) {
+        if (orderType === "exchange") {
+            if (baseCurrencySelectWrapper) {
+                baseCurrencySelectWrapper.style.display = "block";
+                populateExchangeBaseCurrencySelect(currencyId);
+            }
+
+            const baseCurrencyLabel = document.querySelector('#base-currency-select-wrapper label');
+            if (baseCurrencyLabel) baseCurrencyLabel.innerText = "Отдаю:";
+
+            if (rateInput) {
+                rateInput.required = true;
+            }
+            rateLabel?.classList.add("required");
+            if (balanceCurrencyLabel) balanceCurrencyLabel.innerText = code || "";
+
+        } else if (crossInfo) {
             // Это кроссовый курс
-            if (uahEquiv) uahEquiv.style.display = "none";
-            if (crossEquiv) crossEquiv.style.display = "block";
+            updateEquivalentVisibility();
 
             // Обновляем rate input если он существует
             if (rateInput) {
                 rateInput.required = false;
                 rateInput.value = "";
             }
+            rateLabel?.classList.remove("required");
 
             // Показываем селект для выбора версии базовой валюты
             if (baseCurrencySelectWrapper) {
@@ -140,12 +210,15 @@ document.addEventListener("DOMContentLoaded", function () {
             }
         } else {
             // Обычный курс
-            if (uahEquiv) uahEquiv.style.display = "block";
-            if (crossEquiv) crossEquiv.style.display = "none";
+            updateEquivalentVisibility();
 
             if (rateInput) {
-                rateInput.required = true;
+                rateInput.required = !(isCollector && ["buy", "sell"].includes(orderType));
             }
+            rateLabel?.classList.toggle(
+                "required",
+                !(isCollector && ["buy", "sell"].includes(orderType))
+            );
 
             if (baseCurrencySelectWrapper) {
                 baseCurrencySelectWrapper.style.display = "none";
@@ -156,6 +229,34 @@ document.addEventListener("DOMContentLoaded", function () {
                 balanceCurrencyLabel.innerText = code || "";
             }
         }
+    }
+
+    function populateExchangeBaseCurrencySelect(receivedCurrencyId) {
+        const baseCurrencySelect = document.getElementById("base_currency");
+        if (!baseCurrencySelect) return;
+
+        const options = Array.from(currencyField.options).filter((option) => {
+            const code = (option.getAttribute('data-code') || '').toLowerCase();
+            return option.value !== String(receivedCurrencyId)
+                && code
+                && !code.includes('-');
+        });
+
+        baseCurrencySelect.innerHTML = '';
+        options.forEach((option) => {
+            const baseOption = document.createElement('option');
+            baseOption.value = option.value;
+            baseOption.textContent = option.textContent;
+            baseOption.setAttribute('data-code', option.getAttribute('data-code') || '');
+            baseCurrencySelect.appendChild(baseOption);
+        });
+
+        baseCurrencySelect.removeEventListener('change', exchangeBaseCurrencyChanged);
+        baseCurrencySelect.addEventListener('change', exchangeBaseCurrencyChanged);
+    }
+
+    function exchangeBaseCurrencyChanged() {
+        loadBalance(currencyField.value);
     }
 
     function populateBaseCurrencySelect(baseCurrency) {
@@ -229,6 +330,7 @@ document.addEventListener("DOMContentLoaded", function () {
         fetch(`${balanceUrl}?currency=${currencyParam}&currency_code=${currencyCodeParam}&order_type=${orderType}`)
             .then(response => response.json())
             .then(data => {
+                console.log(data.balance);
                 if (balanceEl) {
                     balanceEl.innerText = Number(data.balance).toLocaleString();
                 }
@@ -243,12 +345,14 @@ document.addEventListener("DOMContentLoaded", function () {
         currencyField.addEventListener("change", function () {
             loadBalance(this.value);
             updateCrossRateUI(this.value);
+            updateCommentRequirement();
             calculate();
         });
 
         if (currencyField.value) {
             loadBalance(currencyField.value);
             updateCrossRateUI(currencyField.value);
+            updateCommentRequirement();
         }
     }
 
@@ -272,7 +376,6 @@ document.addEventListener("DOMContentLoaded", function () {
     });
 
     // Слухаємо зміни order_type для оновлення label селекту базової валюти
-    const orderTypeInput = document.querySelector('[name="order_type"]');
     if (orderTypeInput) {
         orderTypeInput.addEventListener("change", function () {
             const currencyId = currencyField.value;
@@ -281,6 +384,7 @@ document.addEventListener("DOMContentLoaded", function () {
             const isCross = isOptionCross(selectedOption);
             if (isCross) {
                 updateCrossRateUI(currencyId);
+                updateCommentRequirement();
                 loadBalance(currencyId);
                 console.log("code", code);
             }
@@ -302,9 +406,11 @@ function calculate() {
 
     const crossInfo = isCross && code ? parseCrossRate(code) : null;
 
+    updateEquivalentVisibility();
+
     if (crossInfo) {
         // Для кроссовых курсов: вычисляем курс и пересчитываем эквивалент
-        const amount = parseFloat(amountInput?.value) || 0;
+        const amount = parseAmount(amountInput?.value);
         const rate = parseFloat(rateInput?.value) || 0;
         const total = Math.round(amount * rate);
         if (crossResult) {
@@ -315,7 +421,7 @@ function calculate() {
         }
     } else {
         // Для обычных курсов: эквивалент = сумма * курс
-        const amount = parseFloat(amountInput?.value) || 0;
+        const amount = parseAmount(amountInput?.value);
         const rate = parseFloat(rateInput?.value) || 0;
         const total = Math.round(amount * rate);
         if (uahResult) {
@@ -325,6 +431,18 @@ function calculate() {
             });
         }
     }
+}
+
+function updateEquivalentVisibility() {
+    const hasRate = Boolean(document.getElementById("rate")?.value.trim());
+    const currencyField = document.querySelector("[name='currency']");
+    const selectedOption = currencyField?.querySelector(`option[value="${currencyField.value}"]`);
+    const isCross = isOptionCross(selectedOption);
+    const uahEquiv = document.getElementById("uah-equiv");
+    const crossEquiv = document.getElementById("cross-equiv");
+
+    if (uahEquiv) uahEquiv.style.display = hasRate && !isCross ? "block" : "none";
+    if (crossEquiv) crossEquiv.style.display = hasRate && isCross ? "block" : "none";
 }
 
 // Устанавливаем listener для input полей
@@ -447,7 +565,7 @@ async function getCurrencyRate(currencyId) {
 }
 
 function calculateMultiTotals() {
-    const mainAmount = parseFloat(document.getElementById("amount")?.value) || 0;
+    const mainAmount = parseAmount(document.getElementById("amount")?.value);
     const mainRate = parseFloat(document.getElementById("rate")?.value) || 0;
     const mainCurrencySelect = document.querySelector("[name='currency']");
     const mainCurrencyId = mainCurrencySelect?.value;
@@ -596,4 +714,3 @@ function calculateMultiTotals() {
         }
     }
 }
-

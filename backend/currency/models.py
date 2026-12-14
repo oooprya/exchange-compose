@@ -158,16 +158,145 @@ class Orders(models.Model):
     exchange_rate = models.DecimalField(
         "Курс", decimal_places=4, max_digits=10, )
     order_sum = models.IntegerField("Сумма заказа", default=100)
-    client = models.ForeignKey(
-        'crm.ClientProfile',
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name='orders',
-    )
+    # client = models.ForeignKey(
+    #     'crm.ClientProfile',
+    #     on_delete=models.SET_NULL,
+    #     null=True,
+    #     blank=True,
+    #     related_name='orders',
+    # )
     created_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
         ordering = ('-created_at',)
         verbose_name = "Заказ"
         verbose_name_plural = "Заказы"
+
+
+class ManagerOrder(models.Model):
+
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Черновик"
+        CONFIRMED = "confirmed", "Подтверждён"
+        IN_PROGRESS = "in_progress", "В работе"
+        COMPLETED = "completed", "Завершён"
+        CANCELLED = "cancelled", "Отменён"
+
+    manager = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="manager_orders",
+    )
+
+    telegram_chat_id = models.BigIntegerField()
+    telegram_message_id = models.BigIntegerField()
+
+    original_text = models.TextField()
+
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.DRAFT,
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["telegram_chat_id", "telegram_message_id"],
+                name="unique_manager_telegram_message",
+            )
+        ]
+
+
+class ManagerOrderItem(models.Model):
+
+    class Operation(models.TextChoices):
+        BUY = "buy", "Покупка"
+        SELL = "sell", "Продажа"
+        EXCHANGE = "exchange", "Обмен"
+
+    class BonusType(models.TextChoices):
+        COLD = "cold", "Холодная"
+        HOT = "hot", "Горячая"
+
+    order = models.ForeignKey(
+        ManagerOrder,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+
+    operation = models.CharField(
+        max_length=20,
+        choices=Operation.choices,
+    )
+
+    currency = models.CharField(max_length=20)
+
+    currency_to = models.CharField(
+        max_length=20,
+        blank=True,
+        default="",
+    )
+
+    amount = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+    )
+
+    rate = models.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        null=True,
+        blank=True,
+    )
+
+    customer_name = models.CharField(
+        max_length=150,
+        blank=True,
+    )
+
+    denominations = models.JSONField(
+        default=list,
+        blank=True,
+    )
+
+    commission = models.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        null=True,
+        blank=True,
+    )
+
+    commission_payer = models.CharField(
+        max_length=20,
+        blank=True,
+    )
+
+    scheduled_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    bonus_type = models.CharField(
+        max_length=10,
+        choices=BonusType.choices,
+        default=BonusType.COLD,
+    )
+
+    bonus_percent = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=5,
+    )
+
+    raw_text = models.TextField(blank=True)
+
+    needs_review = models.BooleanField(default=False)
+
+    review_reason = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["id"]

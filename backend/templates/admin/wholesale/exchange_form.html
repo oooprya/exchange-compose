@@ -2,118 +2,195 @@
 {% load static l10n %}
 
 {% block content %}
+<div class="{% if order_type == 'buy' or order_type == 'sell' or order_type == 'add' or order_type == 'collect' or order_type == 'mult_add' or order_type == 'mult_collect' %}exchange-mobile-shell exchange-mobile-shell--{{ order_type }}{% endif %}">
 <h2 class="text-2xl font-bold text-emerald-600">
-    {% if order_type == "buy" %} Покупка валюты
-    {% elif order_type == "sell" %} Продажа валюты
+    {% if order_type == "buy" %} Купить {% if is_collector %}- Приход{% endif %}
+    {% elif order_type == "sell" %} Продать {% if is_collector %}- Расход{% endif %}
+    {% elif order_type == "exchange" %} Обмен
     {% elif order_type == "in" %} Приход
     {% elif order_type == "out" %} Расход
     {% elif order_type == "add" %} Подкрепление
+    {% elif order_type == "mult_add" %} Мульти Подкрепление
     {% elif order_type == "collect" %} Инкассация
+    {% elif order_type == "mult_collect" %} Мульти Инкассация
+    {% elif order_type == "debt" %} Долг
     {% endif %}
 </h2>
 
 
 <div class="grid grid-cols-1 gap-6 lg:mt-6 lg:py-4">
   <div class="form-rows dark:border-base-800 md:border py-4 aligned border-base-200 shadow-xs rounded">
-    <form id="exchange-form" method="post" class="flex flex-col gap-4">
+    <form id="exchange-form" method="post" class="flex flex-col gap-4 {% if order_type == 'buy' or order_type == 'sell' %}exchange-form--trade{% endif %}">
         {% csrf_token %}
 
         <input type="hidden" name="request_id" value="{{ request_id }}">
         <input type="hidden" name="order_type" value="{{ order_type }}">
-        <div class="{% if order_type == "add" or order_type == "collect" %}hidden{% endif %} flex flex-col lg:flex-row gap-4 lg:gap-10 items-center">
-            <div class="lg:w-1/4 w-full">
+{% if order_type == "exchange" %}
+<div class="flex flex-col lg:flex-row gap-4 lg:gap-10 items-center">
+    <div class="lg:w-1/4 w-full">
+        <label class="block font-semibold mb-2 text-font-important-light text-sm dark:text-font-important-dark required">Валюта клиента:</label>
+        <select name="client_currency" id="client_currency" required class="border border-base-200 bg-white rounded px-3 py-2 w-full dark:bg-base-900 dark:border-base-700">
+            {% for currency in currencies %}
+            <option value="{{ currency.pk }}" data-code="{{ currency.code }}">{{ currency.name }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="lg:w-1/4 w-full">
+        <label class="block font-semibold mb-2 text-font-important-light text-sm dark:text-font-important-dark required">Наша валюта:</label>
+        <select name="our_currency" id="our_currency" required class="border border-base-200 bg-white rounded px-3 py-2 w-full dark:bg-base-900 dark:border-base-700">
+            {% for currency in currencies %}
+            <option value="{{ currency.pk }}" data-code="{{ currency.code }}">{{ currency.name }}</option>
+            {% endfor %}
+        </select>
+    </div>
+</div>
+{% else %}
+        <div class="exchange-currency-row {% if order_type == "mult_add" or order_type == "mult_collect" %}hidden{% endif %} flex flex-col lg:flex-row gap-4 lg:gap-10 items-center">
+            <div class="exchange-currency-field lg:w-1/4 w-full">
                 <label class="block font-semibold mb-2 text-font-important-light text-sm dark:text-font-important-dark required">Валюта:</label>
-                <select name="currency" id="currency"  class="border border-base-200 bg-white font-medium min-w-20 placeholder-base-400 rounded shadow-xs text-font-default-light text-sm focus:outline-2 focus:-outline-offset-2 focus:outline-primary-600 group-[.errors]:border-red-600 focus:group-[.errors]:outline-red-600 dark:bg-base-900 dark:border-base-700 dark:text-font-default-dark dark:group-[.errors]:border-red-500 dark:focus:group-[.errors]:outline-red-500 dark:scheme-dark group-[.primary]:border-transparent disabled:!bg-base-50 dark:disabled:!bg-base-800 px-3 py-2 w-full pr-8! max-w-2xl appearance-none text-ellipsis ">
+                <select name="currency" id="currency"  class="border border-base-200 bg-white font-medium min-w-20 placeholder-base-400 rounded shadow-xs text-font-default-light text-sm focus:outline-2 focus:-outline-offset-2 focus:outline-primary-600 group-[.errors]:border-red-600 focus:group-[.errors]:outline-red-600 dark:bg-base-900 dark:border-base-700 dark:text-font-default-dark dark:group-[.errors]:border-red-500 dark:focus:group-[.errors]:outline-red-500 dark:scheme-dark group-[.primary]:border-transparent disabled:!bg-base-50 dark:disabled:!bg-base-800 px-3 py-2 w-full pr-8! max-w-2xl appearance-none">
                     {% for currency in currencies %}
-                        <option value="{{ currency.id }}" data-code="{{ currency.code }}" data-is-cross="{{ currency.is_cross_currency|yesno:'1,0' }}">{{ currency.name }}</option>
+                        <option value="{{ currency.id }}" data-code="{{ currency.code }}" data-is-cross="{{ currency.is_cross_currency|yesno:'1,0' }}" {% if currency.code|lower == "usd" %}selected{% endif %}>{{ currency.name }}</option>
                     {% endfor %}
                 </select>
             </div>
-            <div class="lg:w-1/4 w-full" id="base-currency-select-wrapper" style="display: none;">
-                <label id="base-currency-label-text">Версія валюти:</label>
+            <div class="exchange-base-currency-field lg:w-1/4 w-full" id="base-currency-select-wrapper" style="display: {% if order_type == 'exchange' %}block{% else %}none{% endif %};">
+                <label id="base-currency-label-text">{% if order_type == 'exchange' %}Отдаю:{% else %}Версія валюти:{% endif %}</label>
                 <select name="base_currency" id="base_currency" class="border border-base-200 bg-white font-medium min-w-20 placeholder-base-400 rounded shadow-xs text-font-default-light text-sm focus:outline-2 focus:-outline-offset-2 focus:outline-primary-600 group-[.errors]:border-red-600 focus:group-[.errors]:outline-red-600 dark:bg-base-900 dark:border-base-700 dark:text-font-default-dark dark:group-[.errors]:border-red-500 dark:focus:group-[.errors]:outline-red-500 dark:scheme-dark group-[.primary]:border-transparent disabled:!bg-base-50 dark:disabled:!bg-base-800 px-3 py-2 w-full pr-8! max-w-2xl appearance-none text-ellipsis ">
                 </select>
             </div>
-            <div class="mt-2 text-sm text-gray-600">
-                Текущий баланс <span id="balance-currency-label"></span>:
+            <div class="exchange-current-balance mt-2 text-sm text-gray-600">
+                Текущий баланс <span id="balance-currency-label"></span>
                 <span id="current-balance" class="font-bold text-lg">0</span>
             </div>
         </div>
+{% endif %}
 
-        {% if order_type == "add" or order_type == "collect" %}
-        <div class="grid grid-flow-col grid-rows-3 gap-4">
-            <div class="w-full">
-                    <label class="block font-semibold mb-2 text-font-important-light text-sm dark:text-font-important-dark required">Комментарий</label>
-                    <textarea name="comment" rows="2" {% if order_type == "add" or order_type == "collect" %}required{% endif %} class="border border-base-200 bg-white font-medium min-w-20 placeholder-base-400 rounded shadow-sm text-font-default-light text-sm focus:ring focus:ring-primary-300 focus:border-primary-600 focus:outline-none group-[.errors]:border-red-600 group-[.errors]:focus:ring-red-200 dark:bg-base-900 dark:border-base-700 dark:text-font-default-dark dark:focus:border-primary-600 dark:focus:ring-primary-700 dark:focus:ring-opacity-50 dark:group-[.errors]:border-red-500 dark:group-[.errors]:focus:ring-red-600/40 px-3 py-2 w-full max-w-4xl appearance-none expandable transition transition-height duration-75 ease-in-out "></textarea>
-            </div>
-            <div class="  bg-sky-50 p-3 dark:bg-sky-950/20">
-                <div class="mb-2 flex justify-between px-3 text-lg font-semibold text-gray-700 dark:text-gray-300">
-                    <span>Валюта:</span>
-                    <span>Баланс</span>
-                </div>
-                <div id="collection-balances" class="grid gap-2">
-                    {% for balance in collection_balances %}
-                    <div class="collection-item">
-                        <button type="button"
-                                class="collection-balance flex w-full items-center justify-between rounded border border-base-200 bg-white gap-4 px-3 py-2 text-left hover:border-primary-400 dark:border-base-700 dark:bg-base-800"
-                                data-currency-id="{{ balance.currency_id }}"
-                                data-balance="{{ balance.balance|unlocalize }}">
-                            <span class="flex-1">{{ balance.currency.name }}</span>
-                            {% if order_type == "add" and balance.balance == 0 %}
-                                <span class="text-xl font-semibold text-green-700 dark:bg-green-500/20 w-7 rounded-full text-center" data-value="+">+</span>
-                            {% else %}
-                                <span class="collection-balance-amount font-semibold tabular-nums" data-value="{{ balance.balance|unlocalize }}">{{ balance.balance|floatformat:0 }} </span>
-                                {% if order_type == "collect" %}
-                                    <span class="text-xl font-semibold text-green-700 dark:bg-green-500/20 w-7 rounded-full text-center">-</span>
-                                {% else %}
-                                    <span class="text-xl font-semibold text-green-700 dark:bg-green-500/20 w-7 rounded-full text-center">+</span>
-                                {% endif %}
-                            {% endif %}
-                            
-                        </button>
-                        <div class="flex collection-amount-row mt-2 mb-4 hidden ">
-                            <label class="w-1/2 mr-2 text-sm text-gray-500">
-                                {% if order_type == "add" %}
-                                    Сумма подкрепления:
-                                {% else %}
-                                    Сумма инкассации:
-                                {% endif %}
-                            </label>
-                            <input type="number" 
-                                name="{{ order_type }}_amount_{{ balance.currency_id }}"
-                                value="{% if order_type == "collect" %}{{ balance.balance|unlocalize }}{% endif %}"
-                                {% if order_type == "collect" %}max="{{ balance.balance|unlocalize }}"{% endif %}
-                                class="rounded rounded border border-base-200 bg-white px-3 py-2 dark:border-base-700 dark:bg-base-800 collection-amount-input flex-1 p-0 text-right text-lg font-semibold text-green-600 focus:ring-0"
-                                disabled>
-                            <input type="hidden" name="{{ order_type }}_currency_ids" value="{{ balance.currency_id }}" disabled>
-                        </div>
-                    </div>
-                    {% empty %}
-                    <p class="text-sm text-gray-500">Нет валют с положительным остатком</p>
+        {% if order_type == "collect" or order_type == "mult_collect" %}
+        <div>
+            <label class="block font-semibold mb-2 text-sm">Куда</label>
+            <select name="destination" required class="border border-base-200 bg-white rounded px-3 py-2 w-full dark:bg-base-900 dark:border-base-700">
+                <option value="owner">Собственнику</option>
+                <option value="car">В машину</option>
+            </select>
+        </div>
+        {% endif %}
+        {% if order_type == "add" or order_type == "mult_add" %}
+        <div>
+            <label class="block font-semibold mb-2 text-sm">Откуда</label>
+            <select name="source" required class="border border-base-200 bg-white rounded px-3 py-2 w-full dark:bg-base-900 dark:border-base-700">
+                <option value="collector">От инкассатора</option>
+                <option value="owner">От собственника</option>
+            </select>
+        </div>
+        {% endif %}
+        {% if order_type == "debt" %}
+        <div class="grid gap-4 lg:grid-cols-2">
+            <div>
+                <label class="block font-semibold mb-2 text-font-important-light text-sm dark:text-font-important-dark required">Направление:</label>
+                <select name="direction" required class="border border-base-200 bg-white rounded px-3 py-2 w-full dark:bg-base-900 dark:border-base-700">
+                    {% for value, label in debt_directions %}
+                    <option value="{{ value }}">{{ label }}</option>
                     {% endfor %}
+                </select>
+            </div>
+            <div>
+                <label class="block font-semibold mb-2 text-font-important-light text-sm dark:text-font-important-dark required">Имя клиента:</label>
+                <input type="text" name="customer_name" maxlength="150" required class="border border-base-200 bg-white rounded px-3 py-2 w-full dark:bg-base-900 dark:border-base-700">
+            </div>
+        </div>
+        {% endif %}
+
+        {% if order_type == "mult_add" or order_type == "mult_collect" %}
+        <div class="flex-col gap-4">
+            <div class="flex flex-col lg:flex-row gap-4">
+            
+                <div class="w-full">
+                        <label class="block font-semibold mb-2 text-font-important-light text-sm dark:text-font-important-dark required">Комментарий</label>
+                        <textarea name="comment" rows="2" {% if order_type == "mult_add" or order_type == "mult_collect" %}required{% endif %} class="border border-base-200 bg-white font-medium min-w-20 placeholder-base-400 rounded shadow-sm text-font-default-light text-sm focus:ring focus:ring-primary-300 focus:border-primary-600 focus:outline-none group-[.errors]:border-red-600 group-[.errors]:focus:ring-red-200 dark:bg-base-900 dark:border-base-700 dark:text-font-default-dark dark:focus:border-primary-600 dark:focus:ring-primary-700 dark:focus:ring-opacity-50 dark:group-[.errors]:border-red-500 dark:group-[.errors]:focus:ring-red-600/40 px-3 py-2 w-full max-w-4xl appearance-none expandable transition transition-height duration-75 ease-in-out "></textarea>
+                </div>
+                <div class="bg-sky-50 dark:bg-sky-950/20">
+                    <div class="mb-2 flex justify-between px-3 text-lg font-semibold text-gray-700 dark:text-gray-300">
+                        <span>Валюта:</span>
+                        <span>Баланс</span>
+                    </div>
+                    <div id="collection-balances" class="grid gap-2">
+                        {% for balance in collection_balances %}
+                        <div class="collection-item">
+                            <button type="button"
+                                    class="collection-balance flex w-full items-center justify-between rounded border border-base-200 bg-white gap-4 px-3 py-2 text-left hover:border-primary-400 dark:border-base-700 dark:bg-base-800"
+                                    data-currency-id="{{ balance.currency_id }}"
+                                    data-balance="{{ balance.balance|unlocalize }}">
+                                <span class="flex-1">{{ balance.currency.name }}</span>
+                                {% if order_type == "mult_add" and balance.balance == 0 %}
+                                    <span class="text-xl font-semibold text-green-700 dark:bg-green-500/20 w-7 rounded-full text-center" data-value="+">+</span>
+                                {% else %}
+                                    <span class="collection-balance-amount font-semibold tabular-nums" data-value="{{ balance.balance|unlocalize }}">{{ balance.balance|floatformat:0 }} </span>
+                                    {% if order_type == "mult_collect" %}
+                                        <span class="text-xl font-semibold bg-green-100 text-green-700 dark:bg-green-500/20 w-7 rounded-full text-center">-</span>
+                                    {% else %}
+                                        <span class="text-xl font-semibold bg-green-100 text-green-700 dark:bg-green-500/20 w-7 rounded-full text-center">+</span>
+                                    {% endif %}
+                                {% endif %}
+                                
+                            </button>
+                            <div class="flex collection-amount-row mt-2 mb-4 hidden ">
+                                <label class="w-1/2 mr-2 text-sm text-gray-500">
+                                    {% if order_type == "mult_add" %}
+                                        Сумма подкрепления:
+                                    {% else %}
+                                        Сумма инкассации:
+                                    {% endif %}
+                                </label>
+                                <input type="number" 
+                                    name="{{ order_type }}_amount_{{ balance.currency_id }}"
+                                    value="{% if order_type == "mult_collect" %}{{ balance.balance|unlocalize }}{% endif %}"
+                                    {% if order_type == "mult_collect" %}max="{{ balance.balance|unlocalize }}"{% endif %}
+                                    class="rounded rounded border border-base-200 bg-white px-3 py-2 dark:border-base-700 dark:bg-base-800 collection-amount-input flex-1 p-0 text-right text-lg font-semibold text-green-600 focus:ring-0"
+                                    disabled autofocus>
+                                <input type="hidden" name="{{ order_type }}_currency_ids" value="{{ balance.currency_id }}" disabled>
+                            </div>
+                        </div>
+                        {% empty %}
+                        <p class="text-sm text-gray-500">Нет валют с положительным остатком</p>
+                        {% endfor %}
+                    </div>
                 </div>
             </div>
         {% endif %}
 
-        {% if order_type != "add" and order_type != "collect" %}
-        <div class="flex gap-4 flex-row lg:gap-10 items-center">
-            <div class="lg:w-1/4 w-full">
+        {% if order_type != "mult_add" and order_type != "mult_collect" %}
+        <div class="exchange-amount-rate-row flex gap-4 flex-row lg:gap-10 items-center">
+            <div class="exchange-amount-field lg:w-1/4 w-full">
                 <label class="block font-semibold mb-2 text-font-important-light text-sm dark:text-font-important-dark required">Сумма:</label>
-                <input class="border border-base-200 bg-white font-medium min-w-20 placeholder-base-400 rounded shadow-xs text-font-default-light text-sm focus:outline-2 focus:-outline-offset-2 focus:outline-primary-600 group-[.errors]:border-red-600 focus:group-[.errors]:outline-red-600 dark:bg-base-900 dark:border-base-700 dark:text-font-default-dark dark:group-[.errors]:border-red-500 dark:focus:group-[.errors]:outline-red-500 dark:scheme-dark group-[.primary]:border-transparent disabled:!bg-base-50 dark:disabled:!bg-base-800 px-3 py-2 w-full max-w-2xl" type="number" step="0.01" name="amount" id="amount" required>
+                <input class="border border-base-200 bg-white font-medium min-w-20 placeholder-base-400 rounded shadow-xs text-font-default-light text-sm focus:outline-2 focus:-outline-offset-2 focus:outline-primary-600 group-[.errors]:border-red-600 focus:group-[.errors]:outline-red-600 dark:bg-base-900 dark:border-base-700 dark:text-font-default-dark dark:group-[.errors]:border-red-500 dark:focus:group-[.errors]:outline-red-500 dark:scheme-dark group-[.primary]:border-transparent disabled:!bg-base-50 dark:disabled:!bg-base-800 px-3 py-2 w-full max-w-2xl" type="text" inputmode="decimal" pattern="-?(?:[0-9]+|[0-9]{1,3}(?: [0-9]{3})+)(?:[.,][0-9]{0,2})?" name="amount" id="amount" placeholder="опт от 500" required autofocus>
                 <p id="amount-error" class="text-red-600 text-xs mt-1" style="display: none;"></p>
-                {% comment %} <div class="text-xs text-gray-400 mt-1">1=100 • 2=500 • 3=1 000 • 4=5 000 • 5=10 000 •  Esc=очистить</div> {% endcomment %}
             </div>
 
-            {% if not is_movement %}
+            {% if not is_movement and order_type != "exchange" %}
+            <div class="exchange-rate-field lg:w-1/4 w-full">
+                <label id="rate-label" class="block font-semibold mb-2 text-font-important-light text-sm dark:text-font-important-dark">Курс:</label>
+                <input type="number" step="0.00001" name="rate" id="rate" class="border border-base-200 bg-white font-medium min-w-20 placeholder-base-400 rounded shadow-xs text-font-default-light text-sm focus:outline-2 focus:-outline-offset-2 focus:outline-primary-600 group-[.errors]:border-red-600 focus:group-[.errors]:outline-red-600 dark:bg-base-900 dark:border-base-700 dark:text-font-default-dark dark:group-[.errors]:border-red-500 dark:focus:group-[.errors]:outline-red-500 dark:scheme-dark group-[.primary]:border-transparent disabled:!bg-base-50 dark:disabled:!bg-base-800 px-3 py-2 w-full max-w-2xl ">
+            </div>
+            {% endif %}
+            {% if order_type == "exchange" %}
             <div class="lg:w-1/4 w-full">
-                <label class="block font-semibold mb-2 text-font-important-light text-sm dark:text-font-important-dark required">Курс:</label>
-                <input type="number" step="0.00001" name="rate" id="rate" required class="border border-base-200 bg-white font-medium min-w-20 placeholder-base-400 rounded shadow-xs text-font-default-light text-sm focus:outline-2 focus:-outline-offset-2 focus:outline-primary-600 group-[.errors]:border-red-600 focus:group-[.errors]:outline-red-600 dark:bg-base-900 dark:border-base-700 dark:text-font-default-dark dark:group-[.errors]:border-red-500 dark:focus:group-[.errors]:outline-red-500 dark:scheme-dark group-[.primary]:border-transparent disabled:!bg-base-50 dark:disabled:!bg-base-800 px-3 py-2 w-full max-w-2xl ">
+    <label class="block font-semibold mb-2 text-font-important-light text-sm dark:text-font-important-dark required">Комиссия:</label>
+    <input type="text" inputmode="decimal" name="commission" id="commission" placeholder="0.20" required
+           class="border border-base-200 bg-white font-medium rounded shadow-xs px-3 py-2 w-full max-w-2xl dark:bg-base-900 dark:border-base-700 dark:text-font-default-dark">
             </div>
             {% endif %}
          </div>
         {% endif %}
-         {% if not is_movement %}
-         <div class="items-center flex flex-row gap-4 p-3 py-2.5 dark:bg-base-800 dark:border-base-700">
+{% if order_type == "exchange" %}
+<div class="exchange-equivalent-row items-center flex flex-row gap-4 p-3 py-2.5 dark:bg-base-800 dark:border-base-700">
+    <p>
+        <span id="exchange-sign-label">Приход</span>
+        <strong id="exchange-sum" class="text-2xl font-semibold tracking-tight">0,00</strong> Гривен
+    </p>
+</div>
+{% elif not is_movement %}
+         <div class="exchange-equivalent-row items-center flex flex-row gap-4 p-3 py-2.5 dark:bg-base-800 dark:border-base-700">
             <!-- Для обычных курсов - эквивалент в UAH -->
             <p id="uah-equiv" style="display: none;">Эквивалент <span id="uah_result" class="text-2xl font-semibold text-important tracking-tight max-w-2xl lg:text-3xl">0</span> Гривен</p>
             <!-- Для кроссовых курсов - эквивалент в базовой валюте -->
@@ -121,20 +198,19 @@
          </div>
          
          {% endif %}
-         
-         <div class="lg:w-1/2 w-full">
-                <label class="block font-semibold mb-2 text-font-important-light text-sm dark:text-font-important-dark required">Комментарий</label>
-                <textarea name="comment" rows="2" {% if order_type == "add" or order_type == "collect" %}required{% endif %} class="border border-base-200 bg-white font-medium min-w-20 placeholder-base-400 rounded shadow-sm text-font-default-light text-sm focus:ring focus:ring-primary-300 focus:border-primary-600 focus:outline-none group-[.errors]:border-red-600 group-[.errors]:focus:ring-red-200 dark:bg-base-900 dark:border-base-700 dark:text-font-default-dark dark:focus:border-primary-600 dark:focus:ring-primary-700 dark:focus:ring-opacity-50 dark:group-[.errors]:border-red-500 dark:group-[.errors]:focus:ring-red-600/40 px-3 py-2 w-full max-w-4xl appearance-none expandable transition transition-height duration-75 ease-in-out "></textarea>
-        </div>
- 
+         {% if order_type != "mult_add" and order_type != "mult_collect" %}
+            <div class="exchange-comment-row lg:w-1/2 w-full  ">
+                <label id="comment-label" class="block font-semibold mb-2 text-font-important-light text-sm dark:text-font-important-dark {% if order_type == "in" or order_type == "out" or order_type == "buy" or order_type == "sell" or order_type == "add" %}required{% endif %}">Комментарий</label>
+                <textarea name="comment" id="comment" rows="2" {% if order_type == "in" or order_type == "out" or order_type == "buy" or order_type == "sell" or order_type == "add" %}required{% endif %} class="border border-base-200 bg-white font-medium min-w-20 placeholder-base-400 rounded shadow-sm text-font-default-light text-sm focus:ring focus:ring-primary-300 focus:border-primary-600 focus:outline-none group-[.errors]:border-red-600 group-[.errors]:focus:ring-red-200 dark:bg-base-900 dark:border-base-700 dark:text-font-default-dark dark:focus:border-primary-600 dark:focus:ring-primary-700 dark:focus:ring-opacity-50 dark:group-[.errors]:border-red-500 dark:group-[.errors]:focus:ring-red-600/40 px-3 py-2 w-full max-w-4xl appearance-none expandable transition transition-height duration-75 ease-in-out "></textarea>
+            </div>
+        {% endif %}
             
-        <div class="sticky bottom-0 z-40 w-full col-span-2 left-0 bg-white justify-between border-t border-base-200 flex flex-col lg:flex-row gap-2 p-3 py-2.5 mt-6 dark:bg-base-800 dark:border-base-700 2xl:border-t-0! 2xl:bg-transparent! 2xl:px-0">
-            <a href="{% url 'admin:wholesale_wholesaleorder_changelist' %}"
-                class="rounded text-center px-4 py-3 border-base-600 bg-base-100 border dark:bg-base-700">
+        <div class="exchange-form-actions sticky bottom-0 z-40 w-full col-span-2 left-0 bg-white justify-between border-t border-base-200 flex flex-col lg:flex-row-reverse gap-2 p-3 py-2.5 mt-6 dark:bg-base-800 dark:border-base-700 2xl:border-t-0! 2xl:bg-transparent! 2xl:px-0">
+            <a class="exchange-cancel rounded text-center px-4 py-3 border-base-600 bg-base-100 border dark:bg-base-700" href="{% url 'admin:wholesale_wholesaleorder_changelist' %}">
                 Отмена
             </a>  
-            <button id="exchange-submit" type="submit" class="bg-primary-600 block border border-transparent cursor-pointer font-medium px-4 py-3 rounded text-white">
-                <span id="submit-text">Провести</span>
+            <button id="exchange-submit" type="submit" class="{% if order_type == 'buy' or order_type == "add"  %}btn-buy{% elif order_type == 'sell' or order_type == "collect" or order_type == "mult_collect" %}btn-sell{% else %}bg-primary-600{% endif %} block border border-transparent cursor-pointer font-medium px-4 py-3 rounded text-white">
+                <span id="submit-text">{% if order_type == "buy" %}Купить - Приход{% elif order_type == "sell" %}Продать - Расход {% elif order_type == "collect" or order_type == "mult_collect" %}Инкассировать{% elif order_type == "debt" %}Записать долг{% else %}Провести{% endif %}</span>
 
                 <span id="submit-spinner" class="hidden" >
                     <svg
@@ -164,7 +240,8 @@
     </form>
 </div>
 </div>
-<div id="exchange-form-config" data-balance-url="{% url 'admin:wholesale_get_balance' %}" style="display:none;"></div>
+</div>
+<div id="exchange-form-config" data-balance-url="{% url 'admin:wholesale_get_balance' %}" data-is-collector="{{ is_collector|yesno:'1,0' }}" style="display:none;"></div>
 <div
     id="exchange-loading"
     class="hidden fixed inset-0 z-[9999] bg-white/80 dark:bg-base-900/80 backdrop-blur-xs flex items-center justify-center"
@@ -204,6 +281,37 @@
 
     </div>
 </div>
-<script src="{% static 'admin/js/exchange_form.js' %}?0.10"></script>
+<script src="{% static 'admin/js/exchange_form.js' %}?0.16"></script>
 
+{% if order_type == "exchange" %}
+<script>
+(function () {
+  var ourEl = document.getElementById("our_currency");
+  var amountEl = document.getElementById("amount");
+  var commissionEl = document.getElementById("commission");
+  var signEl = document.getElementById("exchange-sign-label");
+  var sumEl = document.getElementById("exchange-sum");
+  if (!ourEl || !amountEl || !commissionEl) return;
+
+  function num(v) {
+    return parseFloat(String(v || "").replace(/\s/g, "").replace(",", ".")) || 0;
+  }
+
+  function update() {
+    var opt = ourEl.options[ourEl.selectedIndex];
+    var code = opt ? opt.dataset.code : "";
+    // usdnew (наш синий): клиент платит нам комиссию → приход
+    // usd, usdold: мы платим клиенту → расход
+    signEl.textContent = code === "usdnew" ? "Приход" : "Расход";
+    sumEl.textContent = (num(amountEl.value) * num(commissionEl.value))
+      .toLocaleString("uk-UA", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  amountEl.addEventListener("input", update);
+  commissionEl.addEventListener("input", update);
+  ourEl.addEventListener("change", update);
+  update();
+})();
+</script>
+{% endif %}
 {% endblock %}

@@ -6,10 +6,9 @@ import styles from "./index.module.css";
 import { ExchangersListItem } from "@/types";
 
 export default async function ExchangersList() {
-  const exchangersResponse = await fetch(
-    `${process.env.NEXT_API_URL}/exchangers/`,
-    {
-      cache: "no-store",
+ const exchangersResponse = await fetch(
+    `${process.env.NEXT_API_URL}/exchangers/`, {
+      next: { revalidate: 300 },
     }
   );
   const { objects: exchangers }: { objects: ExchangersListItem[] } =

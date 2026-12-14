@@ -1,9 +1,34 @@
+from django.contrib.admin import SimpleListFilter
+from .models import (
+    ProfitEntry,
+    Shift,
+    CashNode,
+    StaffProfile,
+    WholesaleOrder,
+    CashBalance,
+    CashMovement,
+    CashDebt,
+    CashDebtPayment,
+    ManagerOrder,
+    ManagerOrderItem,
+    ManagerRequest,
+)
+from wholesale.services.order_service import OrderService
+from wholesale.services.debt_service import DebtService
+from wholesale.services.manager_order_service import ManagerOrderService
+from wholesale.services.access import is_boss
+from wholesale.services.balance_service import BalanceService
+from bonuses.services import DealBonusService
+from currency.models import Currency, CartItem
+from django.utils.translation import gettext_lazy as _
+from unfold.admin import ModelAdmin, TabularInline
+import os
 import uuid
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from datetime import timedelta, datetime, date, time
 from django.http import JsonResponse, HttpResponseRedirect, HttpResponse
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from urllib.parse import quote
 from django.utils.html import format_html
 from django.contrib import admin, messages
@@ -14,27 +39,14 @@ from django.urls import reverse, path
 from django.db import transaction
 from django.db.models import Case, When, Value, BooleanField, Sum, Q
 from django.core.cache import cache
-
+import logging
+import requests
 from django.template.response import TemplateResponse
+from wholesale.services.manager_request_service import ManagerRequestService
 
+logger = logging.getLogger(__name__)
 
-from unfold.admin import ModelAdmin, TabularInline
-from django.utils.translation import gettext_lazy as _
-
-from currency.models import Currency, CartItem
-from wholesale.services.order_service import OrderService
-
-from .models import (
-    Shift,
-    CashNode,
-    StaffProfile,
-    WholesaleOrder,
-    CashBalance,
-    CashMovement
-)
-
-
-from django.contrib.admin import SimpleListFilter
+EXCHANGE_USD_CODES = ("usd", "usdnew", "usdold")
 
 
 class DummyDateFilter(SimpleListFilter):
@@ -167,14 +179,23 @@ def get_shift_report(shift):
 
     add_sum = Decimal('0')
     collect_sum = Decimal('0')
+    debt_in_sum = Decimal('0')
+    debt_out_sum = Decimal('0')
     for cm in movements:
         rate = rates_dict.get((cm.currency.code or '').lower(), Decimal('0'))
         if cm.movement_type == 'add':
             add_sum += Decimal(cm.amount or 0) * rate
         elif cm.movement_type == 'collect':
             collect_sum += Decimal(cm.amount or 0) * rate
+        elif cm.movement_type == 'debt_in':
+            debt_in_sum += Decimal(cm.amount or 0) * rate
+        elif cm.movement_type == 'debt_out':
+            debt_out_sum += Decimal(cm.amount or 0) * rate
 
-    profit = (evening_total_uah + collect_sum) - (morning_total_uah + add_sum)
+    profit = (
+        evening_total_uah + collect_sum + debt_out_sum
+        - morning_total_uah - add_sum - debt_in_sum
+    )
 
     # Сортируем morning_balances по Currency.sort_order
     sorted_morning_balances = sort_balances_dict(
@@ -524,14 +545,7 @@ def build_operation_table(node, selected_date, morning_balances):
     def make_row(order=None):
         return {
             "obj": order,
-            "operation_summary": (
-                ", ".join(
-                    f'{item.get("currency_name", item.get("currency_code", ""))}: '
-                    f'{item.get("amount", "0")}'
-                    for item in (order.collection_items or [])
-                ) if order and order.collection_items else None
-            ),
-            "total_usd": balances.get("usd", 0) + balances.get("usdnew", 0),
+            "total_usd": balances.get("usd", 0) + balances.get("usdnew", 0) + balances.get("usdold", 0),
             "usdnew": balances.get("usdnew", 0),
             "uah": balances.get("uah", 0),
             "other_balances": [
@@ -542,24 +556,32 @@ def build_operation_table(node, selected_date, morning_balances):
 
     rows = [{"is_morning": True, **make_row()}]
     for order in orders:
-        if order.collection_items:
-            for item in order.collection_items:
-                amount = Decimal(str(item.get("amount") or 0))
-                code = get_operation_currency_code(
-                    item.get("currency_code", ""))
-                if code in balances:
-                    if order.order_type == "add":
-                        balances[code] += amount
-                    else:
-                        balances[code] -= amount
-        else:
-            amount = Decimal(order.amount_currency or 0)
-            code = get_operation_currency_code(order.currency)
-            if code in balances:
-                if order.order_type in ("buy", "in", "add"):
-                    balances[code] += amount
-                elif order.order_type in ("sell", "out", "collect"):
-                    balances[code] -= amount
+        if order.order_type == "exchange":
+            amt = Decimal(order.amount_currency or 0)
+            out_code = get_operation_currency_code(order.currency)
+            in_code = (order.base_currency.code.lower()
+                       if order.base_currency and order.base_currency.code else None)
+            commission = (amt * Decimal(order.rate or 0)).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP)
+            fee_sign = BalanceService.exchange_fee_sign(order.currency)
+
+            if out_code in balances:
+                balances[out_code] -= amt
+            if in_code in balances:
+                balances[in_code] += Decimal(order.amount_base or 0)
+            if "uah" in balances:
+                balances["uah"] += fee_sign * commission
+
+            rows.append({"is_morning": False, **make_row(order)})
+            continue
+
+        amount = Decimal(order.amount_currency or 0)
+        code = get_operation_currency_code(order.currency)
+        if code in balances:
+            if order.order_type in ("buy", "in", "add"):
+                balances[code] += amount
+            elif order.order_type in ("sell", "out", "collect"):
+                balances[code] -= amount
 
         if order.order_type in ("buy", "sell"):
             base_code = (
@@ -653,6 +675,7 @@ class CashNodeAdmin(ModelAdmin):
                 "fields": [
                     "node_type",
                     "name",
+                    "telegram_group_id",
                     "exchange_point",
                     "is_active",
                 ],
@@ -713,9 +736,30 @@ class WholesaleShift(ModelAdmin):
 @admin.register(StaffProfile)
 class WholesaleStaffProfile(ModelAdmin):
     list_editable = ["role", "is_active"]
-    fields = ("role", "nodes", "user", "telephone", "is_active")
+    fields = ("role", "nodes", "user", "telephone",
+              "telegram_user_id", "is_active")
     list_display = ("get_first_name",
                     "get_last_name", "telephone", "is_active", "role")
+
+    def get_queryset(self, request):
+        qs = super().get_queryset(request)
+        if request.user.is_superuser:
+            return qs
+        staff = get_staff(request)
+        if staff and staff.role == "senior":
+            return qs.exclude(role="boss")
+        return qs
+
+    def formfield_for_choice_field(self, db_field, request, **kwargs):
+        formfield = super().formfield_for_choice_field(db_field, request, **kwargs)
+        if db_field.name == "role":
+            staff = get_staff(request)
+            if not request.user.is_superuser and staff and staff.role == "senior":
+                formfield.choices = [
+                    choice for choice in formfield.choices
+                    if choice[0] != "boss"
+                ]
+        return formfield
 
     def formfield_for_manytomany(self, db_field, request, **kwargs):
         formfield = super().formfield_for_manytomany(db_field, request, **kwargs)
@@ -725,7 +769,7 @@ class WholesaleStaffProfile(ModelAdmin):
             # Получаем существующие классы от Unfold (если они есть)
             existing_classes = formfield.widget.attrs.get('class', '')
             # Добавляем скролл и ограничиваем высоту
-            formfield.widget.attrs['class'] = f"{existing_classes} overflow-y-auto max-h-48".strip()
+            formfield.widget.attrs['class'] = f"{existing_classes} overflow-y-auto h-72".strip()
 
         return formfield
 
@@ -760,10 +804,34 @@ class WholesaleOrderAdmin(ModelAdmin):
         "rate",
         "amount_base",
         "comment",
-        # "profit",
+        "profit",
+        "deal_bonus_status",
+        "deal_bonus_action",
         "reverse_action",
     )
     readonly_fields = ("created_at",)
+
+    def get_list_display(self, request):
+        staff = get_staff(request)
+        role = staff.role if staff and staff.is_active else None
+
+        hidden_columns = set()
+
+        if role != "cashier":
+            hidden_columns.add("reverse_action")
+            hidden_columns.add("amount_base")
+
+        if role not in {"manager", "senior"}:
+            hidden_columns.update({"deal_bonus_status", "deal_bonus_action"})
+
+        if not request.user.is_superuser and role != "boss":
+            hidden_columns.add("profit")
+
+        return tuple(
+            column
+            for column in super().get_list_display(request)
+            if column not in hidden_columns
+        )
 
     def get_readonly_fields(self, request, obj=None):
         if obj is None:
@@ -794,21 +862,10 @@ class WholesaleOrderAdmin(ModelAdmin):
 
     @admin.display(description="Валюта")
     def operation_currency(self, obj):
-        if obj.collection_items:
-            return ", ".join(
-                item.get("currency_name", item.get("currency_code", ""))
-                for item in obj.collection_items
-            )
         return obj.currency
 
     @admin.display(description="Сумма")
     def operation_amount(self, obj):
-        if obj.collection_items:
-            return ", ".join(
-                f'{item.get("currency_name", item.get("currency_code", ""))}: '
-                f'{item.get("amount", "0")}'
-                for item in obj.collection_items
-            )
         return obj.amount_currency
 
     # ── permissions ──────────────────────────────────────────────────────────
@@ -874,6 +931,16 @@ class WholesaleOrderAdmin(ModelAdmin):
             )
         )
 
+        if request.GET.get("mine") == "1":
+            staff = get_staff(request)
+            if not staff or staff.role != "manager":
+                return qs.none()
+            return qs.filter(
+                deal_bonus__manager=staff,
+                created_at__gte=day_start,
+                created_at__lt=day_end,
+            )
+
         # ЕСЛИ node_id ПЕРЕДАН В GET
         node_id = request.GET.get("shift__node__id")
         node_id_int = None
@@ -894,8 +961,8 @@ class WholesaleOrderAdmin(ModelAdmin):
             if not staff:
                 return qs.none()
 
-            # Seniors can view any node's orders for the selected date without opening a shift
-            if staff.role == "senior":
+            # Seniors and managers can view any node's orders for the selected date without opening a shift
+            if staff.role in {"boss", "senior", "manager"}:
                 return qs
 
             allowed_node_ids = list(staff.nodes.values_list("id", flat=True))
@@ -915,8 +982,8 @@ class WholesaleOrderAdmin(ModelAdmin):
         if not staff:
             return qs.none()
 
-        # SENIOR: allow viewing across all nodes for the selected date
-        if staff.role == "senior":
+        # SENIOR/MANAGER: allow viewing across all nodes for the selected date
+        if staff.role in {"boss", "senior", "manager"}:
             # if specific node requested, filter by it
             if node_id_int is not None:
                 return qs.filter(
@@ -985,7 +1052,47 @@ class WholesaleOrderAdmin(ModelAdmin):
                 "shift-report-xls/",
                 self.admin_site.admin_view(self.shift_report_xls_view),
                 name="shift_report_xls",
-            )
+            ),
+            path(
+                "debt/<int:debt_id>/payment/",
+                self.admin_site.admin_view(self.debt_payment_view),
+                name="wholesale_debt_payment",
+            ),
+            path(
+                "deal/<int:order_id>/classify/",
+                self.admin_site.admin_view(self.classify_deal_view),
+                name="wholesale_classify_deal",
+            ),
+            path(
+                "deal/<int:order_id>/approve/",
+                self.admin_site.admin_view(self.approve_deal_view),
+                name="wholesale_approve_deal",
+            ),
+            path(
+                "deal/<int:order_id>/reject/",
+                self.admin_site.admin_view(self.reject_deal_view),
+                name="wholesale_reject_deal",
+            ),
+            path(
+                "deal/<int:order_id>/finalize/",
+                self.admin_site.admin_view(self.finalize_deal_view),
+                name="wholesale_finalize_deal",
+            ),
+            path(
+                "bonus/close-month/",
+                self.admin_site.admin_view(self.close_bonus_month_view),
+                name="wholesale_close_bonus_month",
+            ),
+            path(
+                "manager-requests/create/",
+                self.admin_site.admin_view(self.create_manager_request_view),
+                name="wholesale_manager_request_create",
+            ),
+            path(
+                "manager-requests/<int:request_id>/<str:action>/",
+                self.admin_site.admin_view(self.manager_request_action_view),
+                name="wholesale_manager_request_action",
+            ),
             # path(
             #     "shift-report/",
             #     self.admin_site.admin_view(self.shift_report_view),
@@ -1093,9 +1200,17 @@ class WholesaleOrderAdmin(ModelAdmin):
 
         node_id = request.GET.get("shift__node__id")
 
-        is_senior = (
+        is_senior = bool(
             request.user.is_superuser or
-            (staff and staff.role == "senior")
+            (staff and staff.role in {"boss", "senior"})
+        )
+        is_manager = (
+            request.user.is_superuser or
+            (staff and staff.role == "manager")
+        )
+        can_view_all_deals = bool(
+            request.user.is_superuser or
+            (staff and staff.role in {"boss", "senior", "manager"})
         )
         selected_date = request.GET.get("date")
         today = timezone.localdate()
@@ -1113,7 +1228,7 @@ class WholesaleOrderAdmin(ModelAdmin):
         extra_context = extra_context or {}
 
         # ─── 1. РЕДИРЕКТ ЕСЛИ ЕСТЬ РОВНО 1 ОТКРЫТАЯ СМЕНА ──────────────
-        if selected_date == today and staff and not is_senior and not node_id:
+        if selected_date == today and staff and not can_view_all_deals and not node_id:
             open_shifts = Shift.objects.filter(staff=staff, is_open=True)
 
             if open_shifts.count() == 1:
@@ -1168,7 +1283,7 @@ class WholesaleOrderAdmin(ModelAdmin):
                     "exchange_point")
             )
 
-            if node_id and not is_senior:
+            if node_id and not can_view_all_deals:
                 try:
                     nid = int(node_id) if str(node_id).isdigit() else None
                 except Exception:
@@ -1201,7 +1316,7 @@ class WholesaleOrderAdmin(ModelAdmin):
             if not shift:
                 shift = get_open_shift(staff, request)
 
-            if not is_senior:
+            if not can_view_all_deals:
                 if shift:
                     balances = (
                         CashBalance.objects
@@ -1220,26 +1335,50 @@ class WholesaleOrderAdmin(ModelAdmin):
                 else:
                     needs_node_selection = len(available_nodes) > 0
 
-        if is_senior:
+        if can_view_all_deals:
 
             nodes_with_open_shift = set(
                 Shift.objects
-                .filter(is_open=True, opened_at__date=selected_date)
+                # .filter(is_open=True, opened_at__date=selected_date)
+                .filter(is_open=False, opened_at__date=selected_date)
                 .values_list("node_id", flat=True)
             )
 
             all_nodes = list(
                 CashNode.objects
-                .filter(pk__in=nodes_with_open_shift, is_active=True)
                 .select_related("exchange_point")
-                .order_by("pk")
+                .order_by(
+                    Case(
+                        When(exchange_point__isnull=True, then=Value(1)),
+                        default=Value(0),
+                    ),
+                    "exchange_point__address",
+                    Case(
+                        When(node_type="desk", then=Value(0)),
+                        When(node_type="safe", then=Value(1)),
+                        default=Value(2),
+                    ),
+                    "pk",
+                )
             )
 
             # If there were no nodes with shifts that day, fall back to all active nodes
             if not all_nodes:
                 all_nodes = list(
                     CashNode.objects.filter(is_active=True).select_related(
-                        "exchange_point").order_by("pk")
+                        "exchange_point").order_by(
+                            Case(
+                                When(exchange_point__isnull=True, then=Value(1)),
+                                default=Value(0),
+                            ),
+                            "exchange_point__address",
+                            Case(
+                                When(node_type="desk", then=Value(0)),
+                                When(node_type="safe", then=Value(1)),
+                                default=Value(2),
+                            ),
+                            "pk",
+                    )
                 )
 
             # Persist senior's selection in session so it stays across pages (optional)
@@ -1285,7 +1424,7 @@ class WholesaleOrderAdmin(ModelAdmin):
         # ── Получение утреннего баланса ──
         morning_balances = None
 
-        if is_senior and selected_node:
+        if can_view_all_deals and selected_node:
             shift_with_morning = (
                 Shift.objects
                 .filter(node=selected_node, opened_at__date=selected_date)
@@ -1303,10 +1442,10 @@ class WholesaleOrderAdmin(ModelAdmin):
                 morning_balances = sort_balances_dict(
                     shift.morning_balances
                 )
-        if not is_senior and shift:
+        if not can_view_all_deals and shift:
             selected_node = getattr(shift, 'node', None)
 
-        if not is_senior and node_id:
+        if not can_view_all_deals and node_id:
             selected_node = CashNode.objects.filter(
                 pk=node_id,
                 is_active=True,
@@ -1364,11 +1503,178 @@ class WholesaleOrderAdmin(ModelAdmin):
         extra_context["selected_node_id"] = selected_node.pk if selected_node else None
         extra_context["selected_node_type"] = selected_node.node_type if selected_node else None
         extra_context["is_senior"] = is_senior
+        extra_context["is_boss"] = bool(
+            request.user.is_superuser or
+            (staff and staff.role == "boss")
+        )
+        extra_context["is_manager"] = is_manager
+        extra_context["can_view_all_deals"] = can_view_all_deals
         extra_context["usd_total"] = usd_total
         extra_context["operation_rows"] = operation_rows
         extra_context["operation_columns"] = operation_columns
+        manager_can_create_request = bool(
+            staff and staff.role == "manager" and staff.is_active
+        )
+        if manager_can_create_request:
+            extra_context["manager_request_nodes"] = list(
+                staff.nodes.filter(is_active=True).select_related(
+                    "exchange_point")
+            )
+            extra_context["manager_request_currencies"] = Currency.objects.filter(
+                is_visible=True
+            ).exclude(code="uah").order_by("sort_order", "name")
+        extra_context["manager_request_telegram_configured"] = bool(
+            os.getenv("OPTOVAYAKASSA", "").strip()
+        )
+
+        request_node = shift.node if shift else selected_node
+        manager_requests = ManagerRequest.objects.none()
+        if request_node and staff and staff.is_active:
+            manager_requests = ManagerRequest.objects.filter(
+                node=request_node,
+                status="pending",
+            ).select_related("manager__user", "cashier__user", "currency")
+            if staff.role == "manager":
+                manager_requests = manager_requests.filter(manager=staff)
+            elif staff.role == "cashier" and shift:
+                manager_requests = manager_requests.filter(
+                    Q(cashier__isnull=True) | Q(cashier=staff)
+                )
+            else:
+                manager_requests = ManagerRequest.objects.none()
+        extra_context["manager_requests"] = manager_requests
+        extra_context["manager_can_create_request"] = manager_can_create_request
+        extra_context["manager_request_node"] = request_node
+        extra_context["manager_request_actor_id"] = staff.pk if staff else None
+        extra_context["manager_request_is_manager"] = bool(
+            staff and staff.role == "manager" and staff.is_active
+        )
+        extra_context["manager_request_is_cashier"] = bool(
+            staff and staff.role == "cashier" and staff.is_active and shift
+        )
 
         return super().changelist_view(request, extra_context=extra_context)
+
+    def create_manager_request_view(self, request):
+        if request.method != "POST":
+            return JsonResponse({"success": False, "error": "Метод не поддерживается"}, status=405)
+
+        staff = get_staff(request)
+        if not staff or staff.role != "manager" or not staff.is_active:
+            return JsonResponse({"success": False, "error": "Создавать заявки может только активный менеджер"}, status=403)
+        if not os.getenv("OPTOVAYAKASSA", "").strip():
+            return JsonResponse({
+                "success": False,
+                "error": "В backend не настроена Telegram-группа OPTOVAYAKASSA",
+            }, status=400)
+
+        try:
+            currency = Currency.objects.get(
+                pk=request.POST.get("currency"), is_visible=True
+            )
+            manager_request = ManagerRequestService.create_from_app(
+                manager=staff,
+                node_id=request.POST.get("node"),
+                currency=currency,
+                order_type=request.POST.get("order_type", ""),
+                amount_currency=request.POST.get("amount_currency", ""),
+                rate=request.POST.get("rate", ""),
+                comment=request.POST.get("comment", ""),
+            )
+        except Currency.DoesNotExist:
+            return JsonResponse({"success": False, "error": "Выберите доступную валюту"}, status=400)
+        except (PermissionDenied, ValidationError, InvalidOperation, TypeError, ValueError) as exc:
+            status = 403 if isinstance(exc, PermissionDenied) else 400
+            return JsonResponse({"success": False, "error": str(exc)}, status=status)
+
+        transaction.on_commit(
+            lambda request_id=manager_request.pk:
+            self.notify_manager_request_group(request_id)
+        )
+        return JsonResponse({"success": True, "request_id": manager_request.pk}, status=201)
+
+    def notify_manager_request_group(self, request_id):
+        manager_request = ManagerRequest.objects.select_related(
+            "node__exchange_point", "manager__user", "currency"
+        ).get(pk=request_id)
+        token = os.getenv("TOKEN", "")
+        if not token:
+            logger.warning(
+                "Telegram token is not configured for request %s", request_id)
+            return
+        group_id = os.getenv("OPTOVAYAKASSA", "").strip()
+        if not group_id:
+            logger.error(
+                "OPTOVAYAKASSA is not configured for request %s", request_id)
+            return
+
+        location = (
+            manager_request.node.exchange_point.address
+            if manager_request.node.exchange_point_id
+            else manager_request.node.name
+        )
+        manager_name = (
+            manager_request.manager.user.get_full_name()
+            or manager_request.manager.user.username
+        )
+        action = {"buy": "купить", "sell": "продать"}[
+            manager_request.order_type]
+        text = (
+            f"Заявка #{manager_request.pk}: {location} "
+            f"{manager_request.amount_currency} "
+            f"{manager_request.currency.code.upper()} по {manager_request.rate} "
+            f"{action}, {manager_name}"
+        )
+        try:
+            response = requests.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={
+                    "chat_id": group_id,
+                    "text": text,
+                    "reply_markup": {"inline_keyboard": [[{
+                        "text": "Принять клиента",
+                        "callback_data": f"manager_request_accept:{manager_request.pk}",
+                    }]]},
+                },
+                timeout=5,
+            )
+            response.raise_for_status()
+        except requests.RequestException:
+            logger.exception(
+                "Failed to send manager request %s to Telegram group", request_id)
+
+    def manager_request_action_view(self, request, request_id, action):
+        if request.method != "POST":
+            return JsonResponse({"success": False, "error": "Метод не поддерживается"}, status=405)
+
+        staff = get_staff(request)
+        if not staff or not staff.is_active:
+            return JsonResponse({"success": False, "error": "Профиль сотрудника не найден"}, status=403)
+
+        try:
+            if action == "claim":
+                manager_request = ManagerRequestService.claim(
+                    request_id, staff)
+            elif action == "amount":
+                manager_request = ManagerRequestService.set_actual_amount(
+                    request_id, staff, request.POST.get(
+                        "actual_amount_currency", "")
+                )
+            elif action == "complete":
+                manager_request = ManagerRequestService.complete(
+                    request_id, staff)
+            elif action == "no-show":
+                manager_request = ManagerRequestService.mark_no_show(
+                    request_id, staff)
+            else:
+                return JsonResponse({"success": False, "error": "Неизвестное действие"}, status=404)
+        except ManagerRequest.DoesNotExist:
+            return JsonResponse({"success": False, "error": "Заявка не найдена"}, status=404)
+        except (PermissionDenied, ValidationError, InvalidOperation, TypeError, ValueError) as exc:
+            status = 403 if isinstance(exc, PermissionDenied) else 400
+            return JsonResponse({"success": False, "error": str(exc)}, status=status)
+
+        return JsonResponse({"success": True, "status": manager_request.status})
 
     # def changelist_view(self, request, extra_context=None):
     #     staff = get_staff(request)
@@ -1675,6 +1981,7 @@ class WholesaleOrderAdmin(ModelAdmin):
             "out": "bg-red-100 text-red-700",
             "add": "bg-emerald-50 text-emerald-800",
             "collect": "bg-sky-50 text-sky-700",
+            "exchange": "bg-violet-100 text-violet-700",
         }
         labels = dict(obj.ORDER_TYPES)
         return format_html(
@@ -1701,6 +2008,40 @@ class WholesaleOrderAdmin(ModelAdmin):
             return ""
 
     reverse_action.short_description = "Отмена"
+
+    @admin.display(description="Бонус")
+    def deal_bonus_status(self, obj):
+        bonus = getattr(obj, "deal_bonus", None)
+        if not bonus:
+            return ""
+        return format_html(
+            '<span class="text-xs">{} · <b>{}</b></span>',
+            bonus.get_deal_type_display(),
+            bonus.bonus_amount,
+        )
+
+    @admin.display(description="Проверка")
+    def deal_bonus_action(self, obj):
+        bonus = getattr(obj, "deal_bonus", None)
+        if not bonus:
+            classify_url = reverse(
+                "admin:wholesale_classify_deal", args=[obj.pk])
+            return format_html(
+                '<button type="button" '
+                'class="deal-take-button rounded px-3 py-1.5 text-xs font-semibold bg-primary-600 text-white" '
+                'data-url="{}" data-order="{}" onclick="openDealModal(this)">Моя сделка</button>',
+                classify_url,
+                obj.pk,
+            )
+        if bonus.is_finalized:
+            return "Финальный бонус: {}".format(bonus.actual_bonus_amount)
+
+        finalize_url = reverse("admin:wholesale_finalize_deal", args=[obj.pk])
+        return format_html(
+            '<button type="button" class="px-2 py-1 rounded text-xs font-semibold bg-amber-100 text-amber-700 dark:bg-base-800 dark:text-gray-300 dark:border-base-600" '
+            'data-url="{}" onclick="finalizeDeal(this)">Фактическая прибыль</button>',
+            finalize_url,
+        )
 
     # ── API views ─────────────────────────────────────────────────────────────
 
@@ -1768,16 +2109,64 @@ class WholesaleOrderAdmin(ModelAdmin):
 
         order_type = request.GET.get("type", "buy")
         # Allow collection types but fallback to `buy` if unknown
-        if order_type not in {"buy", "sell", "in", "out", "add", "collect"}:
+        if order_type not in {"buy", "sell", "exchange", "in", "out", "add", "mult_add", "collect", "mult_collect", "debt"}:
             order_type = "buy"
 
         if request.method == "POST":
+            if order_type == "debt":
+                request_id = request.POST.get("request_id")
+                cache_key = f"debt:{request_id}" if request_id else None
+                if cache_key and not cache.add(cache_key, True, timeout=300):
+                    messages.error(request, "Этот долг уже записан")
+                    return redirect("admin:wholesale_cashdebt_changelist")
+                try:
+                    currency = Currency.objects.get(
+                        pk=request.POST.get("currency"))
+                    amount = Decimal(request.POST.get("amount", ""))
+                    debt = DebtService.create_debt(
+                        shift=shift,
+                        user=request.user,
+                        customer_name=request.POST.get("customer_name", ""),
+                        direction=request.POST.get("direction", ""),
+                        amount=amount,
+                        currency=currency,
+                        comment=request.POST.get("comment", "").strip(),
+                    )
+                except (Currency.DoesNotExist, InvalidOperation, TypeError, ValidationError) as exc:
+                    if cache_key:
+                        cache.delete(cache_key)
+                    messages.error(request, str(exc) or "Ошибка данных")
+                    return redirect(f"{request.path}?type=debt&shift__node__id={shift.node_id}")
+                messages.success(
+                    request, f"Долг для {debt.customer_name} записан")
+                return redirect("admin:wholesale_cashdebt_changelist")
+
+            requested_order_type = order_type
+            posted_rate = request.POST.get("rate", "").strip()
+            if (
+                staff
+                and staff.role == "collector"
+                and not posted_rate
+            ):
+                if order_type == "buy":
+                    order_type = "in"
+                elif order_type == "sell":
+                    order_type = "out"
+
             comment = request.POST.get("comment", "").strip()
-            if order_type in {"add", "collect"} and not comment:
+            comment_required = (
+                requested_order_type != "exchange"
+                and (
+                    requested_order_type in {
+                        "add", "mult_add", "collect", "mult_collect", "in", "out"}
+                    or requested_order_type in {"buy", "sell"} and not posted_rate
+                )
+            )
+            if comment_required and not comment:
                 messages.error(request, "Комментарий обязателен")
                 return redirect(request.path)
 
-            if order_type in {"add", "collect"}:
+            if order_type in {"mult_add", "collect", "mult_collect"}:
                 request_id = request.POST.get("request_id")
                 currency_ids = request.POST.getlist(
                     f"{order_type}_currency_ids")
@@ -1814,7 +2203,7 @@ class WholesaleOrderAdmin(ModelAdmin):
                                 .filter(node=shift.node, currency=currency)
                                 .first()
                             )
-                            if order_type == "collect" and (
+                            if order_type in {"collect", "mult_collect"} and (
                                 not balance or balance.balance < amount
                             ):
                                 raise ValidationError(
@@ -1822,19 +2211,69 @@ class WholesaleOrderAdmin(ModelAdmin):
                                 )
                             items.append(
                                 {"currency": currency, "amount": amount})
-
+                        logger.info(order_type)
                         OrderService.create_collection_order(
                             shift=shift,
                             items=items,
                             comment=comment,
-                            order_type=order_type,
+                            order_type=(
+                                "add" if order_type == "mult_add" else "collect"
+                            ),
+                            destination=request.POST.get("destination"),
+                            source=request.POST.get("source"),
                         )
 
                     if request_id:
                         cache.set(f"order:{request_id}", True, timeout=300)
-                    messages.success(request, "Инкассация проведена")
+                    messages.success(
+                        request,
+                        "Подкрепление проведено" if order_type == "mult_add" else "Инкассация проведена",
+                    )
                 except (Currency.DoesNotExist, InvalidOperation, TypeError, ValidationError) as exc:
                     messages.error(request, str(exc) or "Ошибка данных")
+
+                url = reverse("admin:wholesale_wholesaleorder_changelist")
+                if node_id:
+                    url += f"?shift__node__id={node_id}"
+                return redirect(url)
+
+            if order_type == "exchange":
+                request_id = request.POST.get("request_id")
+                if request_id and cache.get(f"order:{request_id}"):
+                    messages.error(request, "Операция уже выполнена")
+                    return redirect("..")
+
+                try:
+                    client_currency = Currency.objects.get(
+                        pk=request.POST.get("client_currency"),
+                        code__in=EXCHANGE_USD_CODES,
+                    )
+                    our_currency = Currency.objects.get(
+                        pk=request.POST.get("our_currency"),
+                        code__in=EXCHANGE_USD_CODES,
+                    )
+                    amount = Decimal(
+                        request.POST.get("amount", "")
+                        .replace(" ", "").replace("\xa0", "").replace(",", ".")
+                    )
+                    commission = Decimal(
+                        (request.POST.get("commission") or "0").replace(",", ".")
+                    )
+                    OrderService.create_exchange_order(
+                        shift=shift,
+                        currency=our_currency,          # что отдаём из кассы
+                        base_currency=client_currency,  # что получаем от клиента
+                        amount=amount,
+                        rate=commission,
+                        comment=request.POST.get("comment", "").strip(),
+                    )
+                except (Currency.DoesNotExist, InvalidOperation, TypeError,
+                        ValidationError, ValueError) as exc:
+                    messages.error(request, str(exc) or "Ошибка данных")
+                else:
+                    if request_id:
+                        cache.set(f"order:{request_id}", True, timeout=300)
+                    messages.success(request, "Обмен проведён")
 
                 url = reverse("admin:wholesale_wholesaleorder_changelist")
                 if node_id:
@@ -1859,7 +2298,7 @@ class WholesaleOrderAdmin(ModelAdmin):
             # Определяем тип курса по коду валюты
             is_cross_rate = currency.code and '-' in currency.code
 
-            if is_cross_rate:
+            if is_cross_rate and order_type in {"buy", "sell"}:
                 # Получаем выбранную версию базовой валюты (USD, USD-new и т.д.)
                 base_currency_id = request.POST.get("base_currency")
                 if base_currency_id:
@@ -1903,9 +2342,10 @@ class WholesaleOrderAdmin(ModelAdmin):
                 timeout=300
             )
             try:
-                # Если это крос-курс, передаем выбранную базовую валюту
+                # Передаем выбранную отдаваемую валюту и для обычного обмена,
+                # и для кросс-курса.
                 if base_currency and is_cross_rate:
-                    OrderService.create_order(
+                    order = OrderService.create_order(
                         shift=shift,
                         currency=currency,
                         order_type=order_type,
@@ -1914,9 +2354,12 @@ class WholesaleOrderAdmin(ModelAdmin):
                         amount_base=amount_base,
                         comment=request.POST.get("comment", ""),
                         base_currency=base_currency,
+                        destination=request.POST.get("destination"),
+                        source=request.POST.get("source"),
+                        customer_name=request.POST.get("customer_name", ""),
                     )
                 else:
-                    OrderService.create_order(
+                    order = OrderService.create_order(
                         shift=shift,
                         currency=currency,
                         order_type=order_type,
@@ -1924,16 +2367,19 @@ class WholesaleOrderAdmin(ModelAdmin):
                         rate=rate,
                         amount_base=amount_base,
                         comment=request.POST.get("comment", ""),
+                        destination=request.POST.get("destination"),
+                        source=request.POST.get("source"),
+                        customer_name=request.POST.get("customer_name", ""),
                     )
 
-                    messages.success(request, "Операция проведена")
-                    # persist selected node in session to keep UI consistent
-                    try:
-                        if node_id:
-                            request.session["selected_node_id"] = int(node_id)
-                            request.session.modified = True
-                    except Exception:
-                        pass
+                messages.success(request, "Операция проведена")
+                # persist selected node in session to keep UI consistent
+                try:
+                    if node_id:
+                        request.session["selected_node_id"] = int(node_id)
+                        request.session.modified = True
+                except Exception:
+                    pass
             except Exception as e:
                 messages.error(request, str(e))
 
@@ -1947,12 +2393,22 @@ class WholesaleOrderAdmin(ModelAdmin):
         currencies = Currency.objects.all()
         collection_balances = []
 
-        if order_type in {"buy", "sell", "out", "add", "collect"}:
+        if order_type == "debt":
+            currencies = currencies.exclude(
+                code__contains="-").exclude(code="uah").order_by("sort_order", "name")
 
-            if order_type in {"buy", "sell"}:
+        if order_type == "exchange":
+            currencies = (
+                Currency.objects
+                .filter(code__in=EXCHANGE_USD_CODES)
+                .order_by("sort_order", "name")
+            )
+
+        if order_type in {"buy", "sell", "out", "add", "mult_add", "collect", "mult_collect"}:
+
+            if order_type in {"buy", "sell"} and staff.role != "collector":
                 currencies = currencies.exclude(code="uah")
 
-            # Получаем доступные балансы на кассе
             cashbalances = (
                 CashBalance.objects
                 .filter(node=shift.node)
@@ -1963,11 +2419,15 @@ class WholesaleOrderAdmin(ModelAdmin):
             available_codes = {
                 cb.currency.code for cb in cashbalances if cb.currency and cb.currency.code}
 
-            if order_type == "out":
+            if order_type in {"sell", "out"}:
                 # Расход — только то что есть на кассе (включая UAH)
-                currencies = currencies.filter(id__in=available_ids)
+                currencies = currencies.filter(
+                    id__in=cashbalances.filter(
+                        balance__gt=0).values("currency_id")
+                )
+                logger.info(currencies)
 
-            if order_type == "collect":
+            if order_type in {"collect", "mult_collect"}:
                 currencies = currencies.filter(
                     id__in=cashbalances.filter(
                         balance__gt=0).values("currency_id")
@@ -1978,11 +2438,12 @@ class WholesaleOrderAdmin(ModelAdmin):
                     .order_by("currency__sort_order", "currency__name")
                 )
 
-            if order_type == "add":
+            if order_type in {"add", "mult_add"}:
                 currencies = Currency.objects.exclude(
                     code__contains="-"
                 ).order_by("sort_order", "name")
 
+            if order_type == "mult_add":
                 balances = {
                     balance.currency_id: balance.balance
                     for balance in cashbalances
@@ -2026,21 +2487,183 @@ class WholesaleOrderAdmin(ModelAdmin):
         if order_type == "sell":
             currencies = currencies.filter(id__in=available_ids)
 
+        deal_managers = StaffProfile.objects.filter(
+            is_active=True,
+            role__in=("manager", "senior", "cashier", "boss"),
+        ).select_related("user").order_by("user__first_name", "user__username")
+        if staff and staff.role == "senior":
+            deal_managers = deal_managers.exclude(role="boss")
+
         context = {
             "request_id": str(uuid.uuid4()),
             **self.admin_site.each_context(request),
             "currencies": currencies,
+            "deal_managers": deal_managers,
             "order_type": order_type,
-            # treat add/collect as movements in the form
-            "is_movement": order_type in {"in", "out", "add", "collect"},
+            "is_movement": order_type in {"in", "out", "add", "mult_add", "collect", "mult_collect", "debt"},
+            "is_collector": staff.role == "collector",
             "current_shift": shift,
             "collection_balances": collection_balances,
+            "debt_directions": CashDebt.DIRECTION_CHOICES,
         }
 
         return TemplateResponse(
             request,
             "admin/wholesale/exchange_form.html",
             context,
+        )
+
+    def classify_deal_view(self, request, order_id):
+        if request.method != "POST":
+            return JsonResponse({"success": False, "error": "Метод не поддерживается"}, status=405)
+
+        staff = get_staff(request)
+        if not staff:
+            return JsonResponse({"success": False, "error": "Профиль не найден"}, status=403)
+
+        order = get_object_or_404(WholesaleOrder, pk=order_id)
+        manager_id = request.POST.get("manager_id")
+        manager = StaffProfile.objects.filter(
+            pk=manager_id, is_active=True).first()
+        if staff and staff.role == "senior" and manager and manager.role == "boss":
+            return JsonResponse({"success": False, "error": "Босс недоступен для выбора старшему кассиру"}, status=403)
+        if not manager:
+            manager = staff
+        if not manager or manager.role != "manager":
+            return JsonResponse({"success": False, "error": "Закреплять сделки могут только менеджеры"}, status=403)
+        try:
+            bonus = DealBonusService.classify(
+                order,
+                manager,
+                request.POST.get("deal_type"),
+            )
+        except (ValidationError, ValueError) as exc:
+            return JsonResponse({"success": False, "error": str(exc)}, status=400)
+
+        return JsonResponse({
+            "success": True,
+            "margin": str(bonus.margin_amount),
+            "bonus": str(bonus.bonus_amount),
+            "status": bonus.status,
+        })
+
+    def approve_deal_view(self, request, order_id):
+        if request.method != "POST":
+            return JsonResponse({"success": False, "error": "Метод не поддерживается"}, status=405)
+
+        staff = get_staff(request)
+        if not (request.user.is_superuser or (staff and staff.role == "senior")):
+            return JsonResponse({"success": False, "error": "Требуется роль старшего кассира"}, status=403)
+
+        order = get_object_or_404(WholesaleOrder, pk=order_id)
+        try:
+            bonus = DealBonusService.approve(order, staff)
+        except (ValidationError, ValueError) as exc:
+            return JsonResponse({"success": False, "error": str(exc)}, status=400)
+
+        return JsonResponse({"success": True, "status": bonus.status})
+
+    def reject_deal_view(self, request, order_id):
+        if request.method != "POST":
+            return JsonResponse({"success": False, "error": "Метод не поддерживается"}, status=405)
+
+        staff = get_staff(request)
+        if not (request.user.is_superuser or (staff and staff.role == "senior")):
+            return JsonResponse({"success": False, "error": "Требуется роль старшего кассира"}, status=403)
+
+        order = get_object_or_404(WholesaleOrder, pk=order_id)
+        try:
+            bonus = DealBonusService.reject(
+                order,
+                staff,
+                request.POST.get("comment", ""),
+            )
+        except (ValidationError, ValueError) as exc:
+            return JsonResponse({"success": False, "error": str(exc)}, status=400)
+
+        return JsonResponse({"success": True, "status": bonus.status})
+
+    def finalize_deal_view(self, request, order_id):
+        if request.method != "POST":
+            return JsonResponse({"success": False, "error": "Метод не поддерживается"}, status=405)
+
+        staff = get_staff(request)
+        if not (request.user.is_superuser or (staff and staff.role == "senior")):
+            return JsonResponse({"success": False, "error": "Требуется руководитель"}, status=403)
+
+        order = get_object_or_404(WholesaleOrder, pk=order_id)
+        try:
+            bonus = DealBonusService.finalize(
+                order, request.POST.get("actual_profit", "0"))
+        except (ValidationError, InvalidOperation, TypeError) as exc:
+            return JsonResponse({"success": False, "error": str(exc)}, status=400)
+
+        return JsonResponse({
+            "success": True,
+            "actual_bonus": str(bonus.actual_bonus_amount),
+        })
+
+    def close_bonus_month_view(self, request):
+        if request.method != "POST":
+            return JsonResponse({"success": False, "error": "Метод не поддерживается"}, status=405)
+
+        staff = get_staff(request)
+        if not (request.user.is_superuser or (staff and staff.role == "senior")):
+            return JsonResponse({"success": False, "error": "Требуется руководитель"}, status=403)
+
+        try:
+            year = int(request.POST.get("year"))
+            month = int(request.POST.get("month"))
+            closes = DealBonusService.close_month(year, month, staff)
+        except (TypeError, ValueError, ValidationError) as exc:
+            return JsonResponse({"success": False, "error": str(exc)}, status=400)
+
+        return JsonResponse({
+            "success": True,
+            "count": len(closes),
+        })
+
+    def debt_payment_view(self, request, debt_id):
+        staff = get_staff(request)
+        if not staff or not staff.is_active:
+            return redirect("admin:login")
+
+        debt = get_object_or_404(CashDebt, pk=debt_id)
+        if not (request.user.is_superuser or staff.role == "senior") and not staff.nodes.filter(pk=debt.node_id).exists():
+            return HttpResponse("Недостаточно прав", status=403)
+
+        shift = get_open_shift(staff, request)
+        if not shift:
+            messages.error(request, "Для погашения долга нужна открытая смена")
+            return redirect("admin:wholesale_cashdebt_changelist")
+
+        paid = debt.payments.aggregate(total=Sum("amount"))[
+            "total"] or Decimal("0")
+        remaining = debt.amount - paid
+        if request.method == "POST":
+            try:
+                amount = Decimal(request.POST.get("amount", ""))
+                DebtService.make_payment(
+                    debt=debt,
+                    shift=shift,
+                    user=request.user,
+                    amount=amount,
+                    comment=request.POST.get("comment", "").strip(),
+                )
+                messages.success(request, "Погашение записано")
+                return redirect("admin:wholesale_cashdebt_changelist")
+            except (InvalidOperation, TypeError, ValidationError) as exc:
+                messages.error(request, str(exc) or "Ошибка данных")
+
+        return TemplateResponse(
+            request,
+            "admin/wholesale/debt_payment_form.html",
+            {
+                **self.admin_site.each_context(request),
+                "debt": debt,
+                "remaining": remaining,
+                "current_shift": shift,
+            },
         )
 
     def close_shift_view(self, request):
@@ -2079,6 +2702,9 @@ class WholesaleOrderAdmin(ModelAdmin):
 
         # 4. Формируем отчет
         report = get_shift_report(shift)
+        show_profit = request.user.is_superuser or (
+            staff and staff.role == "boss"
+        )
 
         self.message_user(
             request,
@@ -2092,6 +2718,7 @@ class WholesaleOrderAdmin(ModelAdmin):
             {
                 **self.admin_site.each_context(request),
                 "report": report,
+                "show_profit": show_profit,
             }
         )
 
@@ -2134,6 +2761,16 @@ class WholesaleOrderAdmin(ModelAdmin):
                               level=messages.ERROR)
             return redirect("admin:wholesale_wholesaleorder_changelist")
 
+        staff = get_staff(request)
+        role = staff.role if staff and staff.is_active else None
+        show_profit = request.user.is_superuser or role == "boss"
+        can_export = request.user.is_superuser or role in {
+            "boss", "senior"} or shift.staff == staff
+        if not can_export:
+            self.message_user(
+                request, "Нет доступа к этой смене", level=messages.ERROR)
+            return redirect("admin:wholesale_wholesaleorder_changelist")
+
         report = get_shift_report(shift)
 
         # Создаем workbook
@@ -2169,7 +2806,8 @@ class WholesaleOrderAdmin(ModelAdmin):
         write("Закрыта", closed_str)
         row += 1
 
-        write("Прибыль (UAH)", report.get("profit"))
+        if show_profit:
+            write("Прибыль (UAH)", report.get("profit"))
         write("Куплено", report.get("totals", {}).get("buy"))
         write("Продано", report.get("totals", {}).get("sell"))
         write("Приход", report.get("totals", {}).get("in"))
@@ -2252,12 +2890,120 @@ class WholesaleOrderAdmin(ModelAdmin):
         return response
 
 
+class CashDebtPaymentInline(TabularInline):
+    model = CashDebtPayment
+    extra = 0
+    can_delete = False
+    fields = ("amount", "paid_by", "node", "shift", "comment", "created_at")
+    readonly_fields = fields
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(CashDebt)
+class CashDebtAdmin(ModelAdmin):
+    change_list_template = "admin/wholesale/debt_change_list.html"
+    inlines = [CashDebtPaymentInline]
+    list_display = (
+        "customer_name",
+        "direction",
+        "amount",
+        "currency",
+        "remaining_amount",
+        "node",
+        "created_by",
+        "created_at",
+        "payment_action",
+    )
+    list_filter = ("direction", "currency")
+    search_fields = ("customer_name", "comment")
+    readonly_fields = (
+        "customer_name",
+        "direction",
+        "amount",
+        "currency",
+        "comment",
+        "shift",
+        "node",
+        "created_by",
+        "created_at",
+    )
+
+    def get_queryset(self, request):
+        qs = super().get_queryset(request).select_related(
+            "currency", "node", "created_by"
+        ).annotate(paid_amount=Sum("payments__amount"))
+        staff = get_staff(request)
+        if request.user.is_superuser or (staff and staff.role == "senior"):
+            return qs
+        if not staff or not staff.is_active:
+            return qs.none()
+        return qs.filter(node_id__in=staff.nodes.values_list("id", flat=True))
+
+    def remaining_amount(self, obj):
+        return obj.amount - (obj.paid_amount or Decimal("0"))
+
+    remaining_amount.short_description = "Остаток"
+
+    def payment_action(self, obj):
+        if obj.amount - (obj.paid_amount or Decimal("0")) <= 0:
+            return "Погашен"
+        url = reverse("admin:wholesale_debt_payment", args=[obj.pk])
+        return format_html('<a class="button" href="{}">Погасить</a>', url)
+
+    payment_action.short_description = "Действие"
+
+    def changelist_view(self, request, extra_context=None):
+        debts = self.get_queryset(request).prefetch_related("payments")
+        totals = {}
+        for debt in debts:
+            code = debt.currency.code
+            key = (debt.direction, code)
+            paid = sum(
+                (payment.amount for payment in debt.payments.all()), Decimal("0"))
+            totals[key] = totals.get(key, Decimal("0")) + debt.amount - paid
+        extra_context = extra_context or {}
+        extra_context["debt_totals"] = [
+            {
+                "label": f"{dict(CashDebt.DIRECTION_CHOICES)[direction]} · {code.upper()}",
+                "amount": amount,
+            }
+            for (direction, code), amount in sorted(totals.items())
+        ]
+        return super().changelist_view(request, extra_context=extra_context)
+
+    def has_module_permission(self, request):
+        staff = get_staff(request)
+        return request.user.is_superuser or bool(staff and staff.is_active)
+
+    def has_view_permission(self, request, obj=None):
+        return self.has_module_permission(request)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return self.has_module_permission(request)
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 # ─── CashBalance ──────────────────────────────────────────────────────────────
 
 @admin.register(CashBalance)
 class CashBalanceAdmin(ModelAdmin):
     list_display = ("node", "currency", "balance")
-    list_editable = ('balance',)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
     def get_queryset(self, request):
         qs = super().get_queryset(request).select_related("node", "currency")
@@ -2343,6 +3089,174 @@ class CashBalanceAdmin(ModelAdmin):
         return False
 
 
+class ManagerOrderItemInline(TabularInline):
+    model = ManagerOrderItem
+    extra = 0
+    fields = (
+        "order_type",
+        "currency",
+        "target_currency",
+        "amount_currency",
+        "rate",
+        "amount_base",
+        "bonus_percent",
+        "comment",
+        "wholesale_order",
+    )
+
+    def get_readonly_fields(self, request, obj=None):
+        if obj and obj.status != "draft":
+            return (
+                "order_type", "currency", "target_currency", "amount_currency",
+                "rate", "amount_base", "bonus_percent", "comment", "wholesale_order",
+            )
+        return ("amount_base", "wholesale_order")
+
+    def has_add_permission(self, request, obj=None):
+        return bool(obj and obj.status == "draft")
+
+    def has_delete_permission(self, request, obj=None):
+        return bool(obj and obj.status == "draft")
+
+
+@admin.register(ManagerOrder)
+class ManagerOrderAdmin(ModelAdmin):
+    list_display = (
+        "id",
+        "manager",
+        "status",
+        "items_count",
+        "created_at",
+        "confirmed_by",
+        "confirmed_at",
+    )
+    list_filter = ("status", "manager", "created_at")
+    search_fields = (
+        "id",
+        "source_text",
+        "telegram_chat_id",
+        "manager__user__username",
+    )
+    readonly_fields = (
+        "manager",
+        "status",
+        "source_text",
+        "telegram_chat_id",
+        "telegram_message_id",
+        "telegram_group_id",
+        "confirmed_by",
+        "confirmed_at",
+        "created_at",
+        "updated_at",
+    )
+    inlines = (ManagerOrderItemInline,)
+    actions = ("confirm_manager_orders", "cancel_manager_orders")
+
+    def save_model(self, request, obj, form, change):
+        if not change:
+            staff = get_staff(request)
+            if staff:
+                obj.manager = staff
+        super().save_model(request, obj, form, change)
+
+    def save_formset(self, request, form, formset, change):
+        instances = formset.save(commit=False)
+        for item in instances:
+            item.amount_base = (item.amount_currency * item.rate).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            item.save()
+        for item in formset.deleted_objects:
+            item.delete()
+        formset.save_m2m()
+
+    def items_count(self, obj):
+        return obj.items.count()
+    items_count.short_description = "Позиций"
+
+    def get_queryset(self, request):
+        queryset = super().get_queryset(request)
+        staff = get_staff(request)
+        if request.user.is_superuser or (staff and staff.role in {"senior", "boss"}):
+            return queryset
+        if staff and staff.role == "manager":
+            return queryset.filter(manager=staff)
+        return queryset.none()
+
+    def has_add_permission(self, request):
+        staff = get_staff(request)
+        return bool(request.user.is_superuser or (staff and staff.role in {"manager", "senior", "boss"}))
+
+    def has_change_permission(self, request, obj=None):
+        if request.user.is_superuser:
+            return True
+        staff = get_staff(request)
+        if not staff:
+            return False
+        if staff.role in {"senior", "boss"}:
+            return True
+        if staff.role == "manager":
+            return bool(obj is None or obj.manager_id == staff.pk)
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        if obj:
+            staff = get_staff(request)
+            return obj.status == "draft" and bool(
+                request.user.is_superuser or (staff and staff.role in {
+                                              "manager", "senior", "boss"})
+            )
+        return request.user.is_superuser
+
+    @admin.action(description="Подтвердить выбранные заказы")
+    def confirm_manager_orders(self, request, queryset):
+        staff = get_staff(request)
+        if not request.user.is_superuser and not (staff and staff.role in {"senior", "boss"}):
+            self.message_user(
+                request, "Подтверждать заказы может старший кассир или босс", level=messages.ERROR)
+            return
+
+        confirmed = 0
+        for order in queryset.filter(status="draft"):
+            try:
+                ManagerOrderService.confirm(order, staff or order.manager)
+                confirmed += 1
+            except ValidationError as exc:
+                self.message_user(
+                    request, f"Заказ #{order.pk}: {exc}", level=messages.ERROR)
+        if confirmed:
+            self.message_user(
+                request, f"Подтверждено заказов: {confirmed}", level=messages.SUCCESS)
+
+    @admin.action(description="Отменить выбранные черновики")
+    def cancel_manager_orders(self, request, queryset):
+        count = queryset.filter(status="draft").update(status="cancelled")
+        self.message_user(
+            request, f"Отменено черновиков: {count}", level=messages.SUCCESS)
+
+
+@admin.register(ManagerRequest)
+class ManagerRequestAdmin(ModelAdmin):
+    list_display = (
+        "id", "status", "manager", "cashier", "node", "order_type",
+        "currency", "amount_currency", "actual_amount_currency", "rate",
+        "created_at", "completed_at",
+    )
+    list_filter = ("status", "node", "manager", "cashier", "created_at")
+    search_fields = ("id", "source_text", "manager__user__username")
+    readonly_fields = tuple(
+        field.name for field in ManagerRequest._meta.fields)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 # ─── CashMovement ─────────────────────────────────────────────────────────────
 
 @admin.register(CashMovement)
@@ -2355,6 +3269,10 @@ class CashMovementAdmin(ModelAdmin):
 
     def movement_badge(self, obj):
         # Показываем направление движения для данной валюты.
+        if obj.movement_type == "debt_in":
+            return format_html('<span style="color:#16a34a">⬇ Погашение долга</span>')
+        elif obj.movement_type == "debt_out":
+            return format_html('<span style="color:#dc2626">⬆ Долг</span>')
         if obj.movement_type == "in":
             return format_html('<span style="color:#16a34a">⬇ Приход</span>')
         elif obj.movement_type == "add":
@@ -2368,3 +3286,25 @@ class CashMovementAdmin(ModelAdmin):
         elif obj.movement_type == "collect":
             return format_html('<span style="color:#0284c7">⬆ Инкассация</span>')
         return format_html('<span style="color:#dc2626">⬆ Расход</span>')
+
+
+@admin.register(ProfitEntry)
+class ProfitEntryAdmin(ModelAdmin):
+    list_display = ("date", "stream", "point", "currency",
+                    "amount", "amount_uah", "order")
+    list_filter = ("stream", "currency", "date")
+
+    def has_module_permission(self, request):
+        return is_boss(request.user)
+
+    def has_view_permission(self, request, obj=None):
+        return is_boss(request.user)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

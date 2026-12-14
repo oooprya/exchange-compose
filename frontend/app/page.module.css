@@ -149,6 +149,10 @@
   gap: 2.5rem;
 }
 
+.loadingBlock {
+  min-height: 360px;
+}
+
 @media screen and (max-width: 1060px) {
   .stepsList {
     grid-template-columns: repeat(2, 1fr);

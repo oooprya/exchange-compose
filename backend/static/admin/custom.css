@@ -54,6 +54,329 @@ input[type="date"].no-calendar::-webkit-calendar-picker-indicator {
     padding: .1rem .3rem;
 }
 
+@media screen and (min-width: 768px) {
+.all_nodes {
+    width: 100%;
+    flex-wrap: wrap;
+}
+
+}
+@media screen and (max-width: 767px) {
+    .car {
+        z-index: 50;
+    }
+
+    .exchange-mobile-shell {
+        position: fixed;
+        inset: 0;
+        z-index: 1000;
+        box-sizing: border-box;
+        overflow-y: auto;
+        /* padding: 20px 18px calc(104px + env(safe-area-inset-bottom)); */
+        padding: 1rem;
+        background: #0b0e11;
+        color: #f4f5f7;
+    }
+    
+.exchange-mobile-shell .exchange-current-balance {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    box-sizing: border-box;
+    min-height: 82px;
+    padding: 14px 20px;
+    border: 1px solid #364253;
+    border-radius: 22px;
+    background: #202a39;
+    width: 100%;
+}
+    .exchange-mobile-shell h2 {
+        margin: 12px 0 48px;
+        color: #f4f5f7;
+        font-size: 38px;
+        line-height: 1.12;
+    }
+
+    .exchange-mobile-shell > .grid {
+        display: block;
+        margin: 0;
+        padding: 0;
+    }
+
+    .exchange-mobile-shell .form-rows {
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        box-shadow: none;
+    }
+
+    .exchange-form--trade {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(112px, 28%);
+        grid-auto-rows: auto;
+        gap: 14px 0;
+        padding-bottom: 20px;
+    }
+
+    .exchange-form--trade .exchange-currency-row,
+    .exchange-form--trade .exchange-amount-rate-row {
+        display: contents;
+    }
+
+    .exchange-form--trade .exchange-amount-field,
+    .exchange-form--trade .exchange-currency-field {
+        box-sizing: border-box;
+        min-width: 0;
+        padding: 12px 1rem;
+        border: 2px solid #39b866;
+        background: #202a39;
+    }
+.exchange-form--trade .exchange-currency-field{
+        padding: 12px 1rem 12px 0;
+}
+    .exchange-form--trade .exchange-amount-field {
+        grid-column: 1;
+        grid-row: 1;
+        border-right: 0;
+        border-radius: 22px 0 0 22px;
+    }
+
+    .exchange-form--trade .exchange-currency-field {
+        grid-column: 2;
+        grid-row: 1;
+        border-left: 0;
+        border-radius: 0 22px 22px 0;
+    }
+
+    .exchange-form--trade .exchange-amount-field label,
+    .exchange-form--trade .exchange-currency-field label {
+        display: block;
+        margin: 0 0 12px;
+        color: #aeb4bd;
+        font-size: 13px;
+        font-weight: 500;
+        text-transform: uppercase;
+    }
+
+    .exchange-form--trade #amount,
+    .exchange-form--trade #currency {
+        width: 100%;
+        max-width: none;
+        min-width: 0;
+        padding: 0 !important;
+        border: 0 !important;
+        outline: 0;
+        background: transparent !important;
+        box-shadow: none !important;
+        font-size: 1.8rem;
+        font-weight: 700;
+    }
+
+    .exchange-form--trade #amount {
+        color: #f4f5f7;
+    }
+
+    .exchange-form--trade #currency {
+        color: #4bd477;
+        text-align: right;
+    }
+
+    .exchange-form--trade #currency option {
+        color: #f4f5f7;
+        background: #202a39;
+    }
+
+    /* .exchange-form--trade .exchange-current-balance {
+        display: none;
+    } */
+
+    .exchange-form--trade .exchange-base-currency-field {
+        grid-column: 1 / -1;
+        grid-row: 2;
+        box-sizing: border-box;
+        padding: 14px 18px;
+        border: 1px solid #364253;
+        border-radius: 20px;
+        background: #202a39;
+        color: #aeb4bd;
+    }
+
+    .exchange-form--trade .exchange-rate-field {
+        grid-column: 1 / -1;
+        grid-row: 2;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        box-sizing: border-box;
+        min-height: 82px;
+        padding: 14px 20px;
+        border: 1px solid #364253;
+        border-radius: 22px;
+        background: #202a39;
+    }
+
+    .exchange-mobile-shell--buy .exchange-form--trade .exchange-rate-field {
+        grid-row: 2;
+    }
+
+    .exchange-mobile-shell--sell .exchange-form--trade .exchange-rate-field {
+        grid-row: 2;
+    }
+
+    .exchange-form--trade.exchange-form--cross .exchange-base-currency-field {
+        grid-column: 1 / -1;
+        grid-row: 2;
+    }
+
+    .exchange-form--trade.exchange-form--cross .exchange-rate-field {
+        grid-row: 3;
+    }
+
+    .exchange-form--trade .exchange-rate-field label {
+        margin: 0;
+        color: #aeb4bd;
+        font-size: 20px;
+        font-weight: 700;
+    }
+
+    .exchange-form--trade #rate {
+        width: 52%;
+        max-width: none;
+        padding: 0 !important;
+        border: 0 !important;
+        outline: 0;
+        background: transparent !important;
+        box-shadow: none !important;
+        font-size: 25px;
+        font-weight: 700;
+        text-align: right;
+    }
+
+    .exchange-mobile-shell--buy .exchange-form--trade #rate {
+        color: #4bd477;
+    }
+
+    .exchange-mobile-shell--sell .exchange-form--trade #rate {
+        color: #ff4652;
+    }
+
+    .exchange-form--trade .exchange-equivalent-row {
+        grid-column: 1 / -1;
+        grid-row: 3;
+        padding: 0;
+    }
+
+    .exchange-form--trade.exchange-form--cross .exchange-equivalent-row {
+        grid-row: 4;
+    }
+
+    .exchange-form--trade .exchange-equivalent-row p {
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 112px;
+        margin: 0;
+        padding: 17px 20px;
+        border: 1px solid #364253;
+        border-radius: 22px;
+        background: #202a39;
+        color: #aeb4bd;
+        font-size: 13px;
+        text-transform: uppercase;
+    }
+
+    .exchange-form--trade .exchange-equivalent-row p span:first-child {
+        display: block;
+        margin-top: 6px;
+        color: #f4f5f7;
+        font-size: 28px;
+        font-weight: 700;
+        line-height: 1.2;
+        text-transform: none;
+    }
+
+    .exchange-form--trade .exchange-equivalent-row p span:last-child {
+        color: #aeb4bd;
+        font-size: 20px;
+        font-weight: 700;
+    }
+
+    .exchange-form--trade .exchange-comment-row {
+        grid-column: 1 / -1;
+        grid-row: 4;
+        width: 100%;
+    }
+
+    .exchange-form--trade.exchange-form--cross .exchange-comment-row {
+        grid-row: 5;
+    }
+
+    .exchange-form--trade .exchange-comment-row label {
+        display: block;
+        margin: 0;
+        padding: 15px 18px 0;
+        border: 1px solid #364253;
+        border-bottom: 0;
+        border-radius: 22px 22px 0 0;
+        background: #202a39;
+        color: #aeb4bd;
+        font-size: 13px;
+        text-transform: uppercase;
+    }
+
+    .exchange-form--trade #comment {
+        box-sizing: border-box;
+        min-height: 120px;
+        padding: 12px 18px 18px;
+        border: 1px solid #364253;
+        border-top: 0;
+        border-radius: 0 0 22px 22px;
+        background: #202a39;
+        color: #f4f5f7;
+        box-shadow: none;
+    }
+
+    .exchange-form--trade .exchange-form-actions {
+        position: fixed;
+        z-index: 2;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        box-sizing: border-box;
+        display: block;
+        margin: 0;
+        padding: 14px 18px calc(14px + env(safe-area-inset-bottom));
+        border: 0;
+        background: linear-gradient(to bottom, rgba(11, 14, 17, 0), #0b0e11 22%);
+    }
+
+    .exchange-form--trade .exchange-cancel {
+        display: none;
+    }
+
+    .exchange-form--trade #exchange-submit {
+        width: 100%;
+        min-height: 76px;
+        border: 0;
+        border-radius: 28px;
+        font-size: 21px;
+        font-weight: 500;
+    }
+
+    .exchange-mobile-shell--buy .exchange-form--trade #exchange-submit {
+        background: #3eaf5d;
+    }
+
+    .exchange-mobile-shell--sell .exchange-form--trade #exchange-submit {
+        background: #f33f4a;
+    }
+}
+.comment {
+    max-width: 120px;
+    overflow: scroll;
+    display: inline-flex;
+}
 .rate {
     flex: 0 0 2rem;
 }

@@ -1,0 +1,141 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block content %}
+<style>
+  .owner-expense { max-width: 520px; margin: 0 auto; padding: 16px; }
+  .owner-expense h2 { font-size: 22px; font-weight: 700; margin-bottom: 16px; }
+  .owner-expense .field { margin-bottom: 16px; }
+  .owner-expense label.lbl { display: flex; justify-content: space-between; font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+  .owner-expense label.lbl span { font-weight: 400; color: #6b7280; font-size: 12px; }
+  .owner-expense select,
+  .owner-expense input,
+  .owner-expense textarea {
+    width: 100%; min-height: 48px; padding: 10px 12px; font-size: 16px; /* 16px — иначе iOS увеличивает экран */
+    border: 1px solid #d1d5db; border-radius: 8px; background: #fff; box-sizing: border-box;
+  }
+  .owner-expense textarea { min-height: 88px; resize: vertical; }
+  .owner-expense input.amount { font-size: 28px; font-weight: 700; text-align: right; }
+  .owner-expense .err { background: #fee2e2; color: #b91c1c; border-radius: 8px; padding: 10px 12px; margin-bottom: 16px; font-size: 14px; }
+  .owner-expense .actions { display: flex; gap: 12px; margin-top: 24px; }
+  .owner-expense .actions a,
+  .owner-expense .actions button {
+    flex: 1; min-height: 52px; border-radius: 10px; font-size: 16px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center; text-decoration: none; border: 0; cursor: pointer;
+  }
+  .owner-expense .actions a { background: #f3f4f6; color: #111827; }
+  .owner-expense .actions button { background: #dc2626; color: #fff; }
+  .owner-expense .actions button:disabled { opacity: .5; }
+
+  /* Десктоп: компания и валюта в одну строку */
+  @media (min-width: 640px) {
+    .owner-expense .row { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
+    .owner-expense .row .field { margin-bottom: 16px; }
+  }
+  /* Телефон: кнопка «Провести» всегда внизу под рукой */
+  @media (max-width: 639px) {
+    .owner-expense .actions { position: sticky; bottom: 0; background: #fff; padding: 12px 0 calc(12px + env(safe-area-inset-bottom)); margin-top: 16px; }
+  }
+</style>
+
+<div class="owner-expense">
+  <h2>Расход компании</h2>
+
+  <form method="post" action="" id="owner-expense-form" novalidate>
+    {% csrf_token %}
+
+    {% if error %}
+      <div class="err">{{ error }}</div>
+    {% endif %}
+
+    <div class="row">
+      <div class="field">
+        <label class="lbl" for="company">Компания</label>
+        <select id="company" name="company">
+          {% for c in companies %}
+            <option value="{{ c.pk }}" {% if c.pk == selected_company_id %}selected{% endif %}>{{ c.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="field">
+        <label class="lbl" for="account">Валюта</label>
+        <select id="account" name="account" required>
+          {% for a in accounts %}
+            <option value="{{ a.pk }}"
+                    data-company="{{ a.company_id }}"
+                    {% if a.pk == selected_account_id %}selected{% endif %}>
+              {{ a.currency.code|upper }}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="lbl" for="amount">Сумма <span id="amount-hint"></span></label>
+      <input id="amount" name="amount" class="amount" type="text" inputmode="decimal"
+             autocomplete="off" autofocus required placeholder="0"
+             value="{{ amount|default:'' }}">
+    </div>
+
+    <div class="field">
+      <label class="lbl" for="comment">Комментарий <span>обязательно</span></label>
+      <textarea id="comment" name="comment" rows="2" required
+                placeholder="Например: СТО, шиномонтаж">{{ comment|default:'' }}</textarea>
+    </div>
+
+    <div class="actions">
+      <a href="{% url 'admin:index' %}">Отмена</a>
+      <button type="submit" id="submit-btn">Провести</button>
+    </div>
+  </form>
+</div>
+
+<script>
+(function () {
+  const company = document.getElementById('company');
+  const account = document.getElementById('account');
+  const amount = document.getElementById('amount');
+  const comment = document.getElementById('comment');
+  const form = document.getElementById('owner-expense-form');
+  const submitBtn = document.getElementById('submit-btn');
+
+  // Валюты показываем только выбранной компании; по умолчанию первая (гривна, если есть)
+  function filterAccounts(keepSelection) {
+    const companyId = company.value;
+    let firstVisible = null;
+    [...account.options].forEach(opt => {
+      const match = opt.dataset.company === companyId;
+      opt.hidden = !match;
+      opt.disabled = !match;
+      if (match && !firstVisible) firstVisible = opt;
+    });
+    if (!keepSelection || account.selectedOptions[0]?.disabled) {
+      if (firstVisible) firstVisible.selected = true;
+    }
+  }
+
+  company.addEventListener('change', () => filterAccounts(false));
+  filterAccounts(true);
+
+  // Сумма: разрешаем пробелы и запятую, отбрасываем лишние символы
+  amount.addEventListener('input', () => {
+    amount.value = amount.value.replace(/[^0-9.,\s]/g, '');
+  });
+
+  // Комментарий обязателен: подсказка до отправки, без лишних модальных окон
+  form.addEventListener('submit', (e) => {
+    const sum = amount.value.replace(/\s/g, '').replace(',', '.');
+    if (!sum || isNaN(sum) || Number(sum) <= 0) {
+      e.preventDefault(); amount.focus(); amount.select(); return;
+    }
+    if (!comment.value.trim()) {
+      e.preventDefault(); comment.focus(); return;
+    }
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Проводим…';
+  });
+})();
+</script>
+{% endblock %}

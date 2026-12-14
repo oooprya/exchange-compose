@@ -1,5 +1,5 @@
-from decimal import Decimal
-from datetime import date
+from decimal import Decimal, ROUND_HALF_UP
+from datetime import date, datetime, time, timedelta
 from currency.models import Currency, CartItem
 from django.utils import timezone
 from django.utils.timezone import localtime
@@ -11,9 +11,17 @@ from django.core.cache import cache
 from wholesale.models import CashBalance, CashMovement, Shift
 from django.db.models.functions import TruncMinute
 from wholesale.models import WholesaleOrder
+import logging
+
+logger = logging.getLogger("wholesale")
 
 CACHE_KEY_DASHBOARD_BALANCES = "wholesale_dashboard_balances"
-CACHE_TIMEOUT_DASHBOARD_BALANCES = 5  # seconds
+CACHE_TIMEOUT_DASHBOARD_BALANCES = 10  # seconds
+CACHE_KEY_AVERAGE_INVENTORY_COSTS = "wholesale_average_inventory_costs"
+CACHE_TIMEOUT_AVERAGE_INVENTORY_COSTS = 60  # seconds
+
+# Коды валюты «наш синий». При обмене с этой валютой клиент платит комиссию нам.
+BLUE_USD_CODES = {"usdnew"}
 
 
 def get_node_balances(node_id, staff=None, opened_at=None):
@@ -206,13 +214,12 @@ def broadcast_balance(data):
 
     channel_layer = get_channel_layer()
 
-    # Augment node-level payload with global totals when possible
-    try:
-        if not data.get("global_totals"):
-            data["global_totals"] = BalanceService.compute_global_totals()
-    except Exception:
-        # don't let totals computation break broadcasting
-        pass
+    # Add dashboard-wide values to node-level payloads when possible.
+    if not data.get("global_totals"):
+        data["global_totals"] = BalanceService.compute_global_totals()
+    data["average_inventory_costs"] = (
+        BalanceService.compute_average_inventory_costs()
+    )
 
     async_to_sync(channel_layer.group_send)(
         "dashboard_global",
@@ -224,6 +231,183 @@ def broadcast_balance(data):
 
 
 class BalanceService:
+
+    @staticmethod
+    def compute_average_inventory_costs():
+        """Return weighted average UAH cost per currency unit still in stock."""
+        cached = cache.get(CACHE_KEY_AVERAGE_INVENTORY_COSTS)
+        if cached is not None:
+            return cached
+
+        inventory = {}
+
+        def get_state(code):
+            return inventory.setdefault(
+                code,
+                {
+                    "amount": Decimal("0"),
+                    "cost": Decimal("0"),
+                    "known": True,
+                },
+            )
+
+        def add_stock(code, amount, cost=None, basis_known=True):
+            amount = amount or Decimal("0")
+            if not code or amount <= 0:
+                return
+
+            state = get_state(code)
+            if not basis_known:
+                state["known"] = False
+                state["amount"] += amount
+                return
+
+            if cost is None:
+                if state["amount"] > 0 and state["known"]:
+                    cost = amount * state["cost"] / state["amount"]
+                else:
+                    state["known"] = False
+                    cost = Decimal("0")
+            elif not state["known"]:
+                state["known"] = False
+
+            state["amount"] += amount
+            state["cost"] += cost
+
+        def remove_stock(code, amount):
+            amount = amount or Decimal("0")
+            if not code or amount <= 0:
+                return Decimal("0"), False
+
+            state = get_state(code)
+            old_amount = state["amount"]
+            if old_amount <= 0:
+                return Decimal("0"), False
+
+            if amount >= old_amount:
+                removed_cost = state["cost"] if state["known"] else Decimal(
+                    "0")
+                fully_costed = state["known"] and amount == old_amount
+                state.update(
+                    amount=Decimal("0"),
+                    cost=Decimal("0"),
+                    known=True,
+                )
+                return removed_cost, fully_costed
+
+            if not state["known"]:
+                state["amount"] -= amount
+                return Decimal("0"), False
+
+            removed_cost = amount * state["cost"] / old_amount
+            state["amount"] -= amount
+            state["cost"] -= removed_cost
+            return removed_cost, True
+
+        def currency_code(currency):
+            if not currency:
+                return ""
+            return (currency.code or "").strip().lower()
+
+        orders = (
+            WholesaleOrder.objects
+            .filter(is_reversed=False)
+            .select_related("currency", "base_currency")
+            .only(
+                "order_type",
+                "amount_currency",
+                "amount_base",
+                "comment",
+                "created_at",
+                "currency__code",
+                "base_currency__code",
+            )
+            .order_by("created_at", "id")
+        )
+
+        for order in orders.iterator(chunk_size=2000):
+            if (order.comment or "").startswith("Сторно #"):
+                continue
+
+            order_type = (order.order_type or "").lower()
+            code = currency_code(order.currency)
+            amount = order.amount_currency or Decimal("0")
+            amount_base = order.amount_base or Decimal("0")
+
+            if not code:
+                continue
+
+            if "-" in code:
+                parts = [part.strip().lower() for part in code.split("-")]
+                if len(parts) != 2 or not all(parts):
+                    continue
+
+                pair_base = next(
+                    (part for part in parts if part == "usd"),
+                    parts[0],
+                )
+                pair_quote = parts[1] if parts[0] == pair_base else parts[0]
+                declared_base = currency_code(order.base_currency)
+                if declared_base in parts:
+                    base_code = declared_base
+                    quote_code = parts[1] if parts[0] == base_code else parts[0]
+                elif pair_base == "usd":
+                    base_code = (
+                        declared_base
+                        if declared_base.startswith("usd")
+                        else pair_base
+                    )
+                    quote_code = pair_quote
+                else:
+                    continue
+
+                if order_type == "buy":
+                    transferred_cost, cost_known = remove_stock(
+                        base_code, amount_base
+                    )
+                    add_stock(
+                        quote_code,
+                        amount,
+                        transferred_cost if cost_known else None,
+                        basis_known=cost_known,
+                    )
+                elif order_type == "sell":
+                    transferred_cost, cost_known = remove_stock(
+                        quote_code, amount
+                    )
+                    add_stock(
+                        base_code,
+                        amount_base,
+                        transferred_cost if cost_known else None,
+                        basis_known=cost_known,
+                    )
+                continue
+
+            base_code = currency_code(order.base_currency)
+            if base_code and base_code != "uah":
+                continue
+
+            if order_type == "buy":
+                add_stock(code, amount, amount_base if amount_base > 0 else None)
+            elif order_type == "sell":
+                remove_stock(code, amount)
+            elif order_type in {"add", "in", "collect", "out"}:
+                if order_type in {"add", "in"}:
+                    add_stock(code, amount)
+                else:
+                    remove_stock(code, amount)
+
+        result = {
+            code: float(state["cost"] / state["amount"])
+            for code, state in inventory.items()
+            if state["amount"] > 0 and state["known"]
+        }
+        cache.set(
+            CACHE_KEY_AVERAGE_INVENTORY_COSTS,
+            result,
+            CACHE_TIMEOUT_AVERAGE_INVENTORY_COSTS,
+        )
+        return result
 
     @staticmethod
     def compute_global_totals(selected_date=None):
@@ -253,8 +437,16 @@ class BalanceService:
             selected_date = today
 
         # consider only buy/sell orders for global profit/deals counters
+        day_start = timezone.make_aware(
+            datetime.combine(selected_date, time.min)
+        )
+        day_end = timezone.make_aware(
+            datetime.combine(selected_date + timedelta(days=1), time.min)
+        )
+
         orders_qs = WholesaleOrder.objects.filter(
-            created_at__date=selected_date,
+            created_at__gte=day_start,
+            created_at__lt=day_end,
             order_type__in=['buy', 'sell']
         )
 
@@ -263,6 +455,30 @@ class BalanceService:
             deals_count=Count('id'),
             total_bought=Sum('amount_base', filter=Q(order_type='buy')),
             total_sold=Sum('amount_base', filter=Q(order_type='sell')),
+            bought_usd_white=Sum(
+                'amount_currency',
+                filter=Q(order_type='buy', currency__code__iexact='usd')
+            ),
+            bought_usd_blue=Sum(
+                'amount_currency',
+                filter=Q(order_type='buy', currency__code__iexact='usdnew')
+            ),
+            bought_eur=Sum(
+                'amount_currency',
+                filter=Q(order_type='buy', currency__code__iexact='eur')
+            ),
+            sold_usd_white=Sum(
+                'amount_currency',
+                filter=Q(order_type='sell', currency__code__iexact='usd')
+            ),
+            sold_usd_blue=Sum(
+                'amount_currency',
+                filter=Q(order_type='sell', currency__code__iexact='usdnew')
+            ),
+            sold_eur=Sum(
+                'amount_currency',
+                filter=Q(order_type='sell', currency__code__iexact='eur')
+            ),
         )
 
         # by default use orders aggregation
@@ -271,39 +487,134 @@ class BalanceService:
         total_bought = aggs.get('total_bought') or Decimal('0')
         total_sold = aggs.get('total_sold') or Decimal('0')
 
-        # Try to compute profit as difference between current UAH-equivalent
-        # balances and morning snapshot (Shift.morning_balances), matching
-        # admin.get_shift_report behaviour. If no snapshots exist for the
-        # selected date, fallback to aggregated orders profit.
+        rates = {}
+        usd_buy_rate = Decimal('1.0')
         try:
-            # build rates dict (sell rates)
             rates_qs = CartItem.objects.filter(
-                exchanger_id=1).values('currency__code', 'sell')
-            rates = {}
+                exchanger_id=1
+            ).values('currency__code', 'sell', 'buy')
             from decimal import InvalidOperation
-            for it in rates_qs:
-                code = (it.get('currency__code') or '').lower()
+            for item in rates_qs:
+                code = (item.get('currency__code') or '').lower()
                 try:
-                    rates[code] = Decimal(it.get('sell') or 0)
+                    rates[code] = Decimal(item.get('sell') or 0)
                 except (InvalidOperation, TypeError):
                     rates[code] = Decimal('0')
+                if code == 'usd':
+                    try:
+                        usd_buy_rate = Decimal(item.get('buy') or 1)
+                    except (InvalidOperation, TypeError):
+                        usd_buy_rate = Decimal('1.0')
+        except Exception:
+            pass
+        rates['uah'] = Decimal('1.0')
+        rates['usdold'] = rates.get('usd', Decimal('0.0'))
 
-            rates['uah'] = Decimal('1.0')
-            # ensure usdold maps to usd
-            rates['usdold'] = rates.get('usd', Decimal('0.0'))
-
-            # collect shifts for the date
-            shifts = (
+        # Попробуйте рассчитать прибыль как разницу между текущими остатками
+        # (в эквиваленте гривны) и утренним снимком состояния
+        # (Shift.morning_balances) — по аналогии с тем, как это реализовано
+        # в методе admin.get_shift_report. Если для выбранной даты снимки
+        # отсутствуют, используйте в качестве альтернативного варианта прибыль,
+        # рассчитанную на основе агрегированных заказов.
+        try:
+            shifts = list(
                 Shift.objects
-                .filter(opened_at__date=selected_date)
-                .select_related('node')
+                .filter(opened_at__gte=day_start, opened_at__lt=day_end)
+                .only('id', 'node_id', 'morning_balances')
             )
+            node_ids = {shift.node_id for shift in shifts if shift.node_id}
+            balances_by_node = {}
+            for row in (
+                CashBalance.objects
+                .filter(node_id__in=node_ids)
+                .values('node_id', 'currency__code')
+                .annotate(total=Sum('balance'))
+            ):
+                balances_by_node.setdefault(row['node_id'], []).append(
+                    (row['currency__code'], row['total'])
+                )
+
+            collections_by_node = {}
+            for row in (
+                CashMovement.objects
+                .filter(
+                    node_id__in=node_ids,
+                    created_at__gte=day_start,
+                    created_at__lt=day_end,
+                    movement_type__in=['add', 'collect'],
+                )
+                .values('node_id', 'currency__code', 'movement_type')
+                .annotate(total=Sum('amount'))
+            ):
+                sign = Decimal(
+                    '1') if row['movement_type'] == 'add' else Decimal('-1')
+                code = (row['currency__code'] or '').lower()
+                effect = (row['total'] or Decimal('0')) * rates.get(
+                    code, Decimal('0')
+                ) * sign
+                collections_by_node[row['node_id']] = (
+                    collections_by_node.get(
+                        row['node_id'], Decimal('0')) + effect
+                )
+
+            print("\n========== COLLECTIONS DEBUG ==========")
+
+            for row in CashMovement.objects.filter(
+                created_at__gte=day_start,
+                created_at__lt=day_end,
+                movement_type__in=['add', 'collect']
+            ).values(
+                'node_id',
+                'currency__code',
+                'movement_type'
+            ).annotate(total=Sum('amount')).order_by('node_id'):
+
+                print(row)
+
+            print("=======================================\n")
 
             profit_from_snapshots = Decimal('0')
+
+            print("\n========== PROFIT DEBUG ==========")
+
+            for shift in shifts:
+                if not shift.morning_balances or not shift.node_id:
+                    continue
+
+                morning_total = Decimal('0')
+
+                for code, info in shift.morning_balances.items():
+                    amount = Decimal(str(info.get('amount') or 0))
+                    morning_total += amount * \
+                        rates.get(code.lower(), Decimal('0'))
+
+                evening_total = Decimal('0')
+
+                for currency_code, balance in balances_by_node.get(shift.node_id, []):
+                    code = (currency_code or '').lower()
+                    evening_total += Decimal(balance or 0) * rates.get(
+                        code, Decimal('0')
+                    )
+
+                collection = collections_by_node.get(
+                    shift.node_id, Decimal('0')
+                )
+
+                shift_profit = evening_total - morning_total - collection
+
+                print({
+                    "shift_id": shift.id,
+                    "node_id": shift.node_id,
+                    "morning": float(morning_total),
+                    "current": float(evening_total),
+                    "collections": float(collection),
+                    "profit": float(shift_profit),
+                })
+
             any_snapshot = False
 
             for shift in shifts:
-                if not shift.morning_balances or not shift.node:
+                if not shift.morning_balances or not shift.node_id:
                     continue
                 any_snapshot = True
 
@@ -318,34 +629,22 @@ class BalanceService:
                     morning_total += amount * rate
 
                 # evening/current equivalent from DB
-                bal_qs = CashBalance.objects.filter(
-                    node=shift.node).select_related('currency')
                 evening_total = Decimal('0')
-                for b in bal_qs:
-                    code = (b.currency.code or '').lower()
+                for currency_code, balance in balances_by_node.get(shift.node_id, []):
+                    code = (currency_code or '').lower()
                     rate = rates.get(code, Decimal('0'))
-                    evening_total += Decimal(b.balance or 0) * rate
-
-                # subtract collection movements effect so they don't affect profit
-                collection_movements = CashMovement.objects.filter(
-                    node=shift.node,
-                    created_at__date=selected_date,
-                    movement_type__in=["add", "collect"]
-                ).select_related('currency')
-
-                collection_effect = Decimal('0')
-                for cm in collection_movements:
-                    code = (cm.currency.code or '').lower()
-                    rate = rates.get(code, Decimal('0'))
-                    sign = Decimal(
-                        '1') if cm.movement_type == 'add' else Decimal('-1')
-                    collection_effect += Decimal(cm.amount or 0) * rate * sign
+                    evening_total += Decimal(balance or 0) * rate
 
                 profit_from_snapshots += (evening_total -
-                                          morning_total - collection_effect)
+                                          morning_total - collections_by_node.get(
+                                              shift.node_id, Decimal('0')
+                                          ))
 
             if any_snapshot:
                 profit_total = profit_from_snapshots
+
+            print("TOTAL:", float(profit_from_snapshots))
+            print("==================================\n")
 
         except Exception:
             # keep fallback profit_total from orders
@@ -356,28 +655,6 @@ class BalanceService:
 
         # additionally compute UAH-equivalents and profit_usd
         try:
-            rates_qs = CartItem.objects.filter(exchanger_id=1).values(
-                'currency__code', 'sell', 'buy')
-            rates = {}
-            usd_buy_rate = Decimal('1.0')
-            from decimal import InvalidOperation
-            for it in rates_qs:
-                code = (it.get('currency__code') or '').lower()
-                try:
-                    rates[code] = Decimal(it.get('sell') or 0)
-                except (InvalidOperation, TypeError):
-                    rates[code] = Decimal('0')
-
-                # Сохраняем курс покупки для USD
-                if code == 'usd':
-                    try:
-                        usd_buy_rate = Decimal(it.get('buy') or 1)
-                    except (InvalidOperation, TypeError):
-                        usd_buy_rate = Decimal('1.0')
-
-            rates['uah'] = Decimal('1.0')
-            rates['usdold'] = rates.get('usd', Decimal('0.0'))
-
             # ─── РАСЧЕТ ПРОФИТА В USD ─────────────────────────────────────
             usd_sell_rate = rates.get('usd', Decimal('0'))
             if usd_sell_rate > 0:
@@ -393,9 +670,14 @@ class BalanceService:
             # ❌ Список валют, которые НЕ должны попасть на график
             excluded_from_totals = ['usd', 'usdnew', 'usdold']
 
-            for b in CashBalance.objects.select_related('currency').all():
-                code = (b.currency.code or '').lower()
-                amt = Decimal(b.balance or 0)
+            balance_totals = (
+                CashBalance.objects
+                .values('currency__code', 'currency__short_name')
+                .annotate(total=Sum('balance'))
+            )
+            for row in balance_totals:
+                code = (row['currency__code'] or '').lower()
+                amt = Decimal(row['total'] or 0)
 
                 # Пропускаем нулевые балансы
                 if amt == 0:
@@ -419,7 +701,7 @@ class BalanceService:
                     # 👉 Делаем ключ БОЛЬШИМ (UAH, EUR) для совпадения с JS
                     code_upper = code.upper()
                     # 👉 Достаем short_name
-                    display_name = b.currency.short_name if b.currency.short_name else code_upper
+                    display_name = row['currency__short_name'] or code_upper
 
                     if code_upper not in currency_breakdown:
                         currency_breakdown[code_upper] = {
@@ -455,6 +737,12 @@ class BalanceService:
             'deals_count': int(deals_count),
             'total_bought': float(total_bought),
             'total_sold': float(total_sold),
+            'bought_usd_white': float(aggs.get('bought_usd_white') or 0),
+            'bought_usd_blue': float(aggs.get('bought_usd_blue') or 0),
+            'bought_eur': float(aggs.get('bought_eur') or 0),
+            'sold_usd_white': float(aggs.get('sold_usd_white') or 0),
+            'sold_usd_blue': float(aggs.get('sold_usd_blue') or 0),
+            'sold_eur': float(aggs.get('sold_eur') or 0),
         }
 
     @staticmethod
@@ -505,6 +793,7 @@ class BalanceService:
                     nodes_data[node_id] = {
                         "node_id": node_id,
                         "node_name": node.name,
+                        "node_type": node.node_type,
                         "exchange_point": node.exchange_point,
                         "balances": [],
                         "usd": usd_map.get(node_id, {"total": 0, "new": 0, "old": 0}),
@@ -601,6 +890,7 @@ class BalanceService:
             nodes_data[shift.node.id] = {
                 "node_id": shift.node.id,
                 "node_name": shift.node.name,
+                "node_type": shift.node.node_type,
                 "exchange_point": shift.node.exchange_point,
                 "balances": balances,
                 "usd": {
@@ -618,6 +908,74 @@ class BalanceService:
 
         return list(nodes_data.values())
 
+    # ─────────────────────────────────────────────
+    # 💱 Обмен с комиссией
+    # ─────────────────────────────────────────────
+
+    @staticmethod
+    def exchange_fee_sign(currency):
+        """
+        Знак комиссии в гривне, определяется валютой, которую касса ОТДАЁТ.
+        +1: отдаём наш синий → клиент платит нам комиссию.
+        -1: отдаём наш белый → мы платим клиенту комиссию.
+        """
+        code = (currency.code or "").lower()
+        return Decimal("1") if code in BLUE_USD_CODES else Decimal("-1")
+
+    @staticmethod
+    def _adjust(node, currency, delta):
+        balance, _ = CashBalance.objects.select_for_update().get_or_create(
+            node=node,
+            currency=currency,
+            defaults={"balance": Decimal("0")},
+        )
+        balance.balance += delta
+        balance.save(update_fields=["balance"])
+
+    @staticmethod
+    def _apply_exchange(order, reverse=False):
+        """
+        Проведение (или сторно при reverse=True) обмена одной строкой.
+        currency      — что отдаём из кассы
+        base_currency — что получаем в кассу
+        """
+        sign = Decimal("-1") if reverse else Decimal("1")
+        node = order.shift.node
+        uah = Currency.objects.get(code="uah")
+
+        commission = (order.amount_currency * (order.rate or Decimal("0"))).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        fee_sign = BalanceService.exchange_fee_sign(order.currency)
+
+        # Основной обмен: отдали currency, получили base_currency
+        BalanceService._adjust(node, order.currency, -
+                               sign * order.amount_currency)
+        BalanceService._adjust(node, order.base_currency,
+                               sign * order.amount_base)
+
+        # Комиссия в гривне: + если клиент платит нам, − если мы платим
+        if commission:
+            BalanceService._adjust(node, uah, sign * fee_sign * commission)
+
+        legs = [
+            (order.currency, order.amount_currency, "collect"),
+            (order.base_currency, order.amount_base, "add"),
+        ]
+        if commission:
+            legs.append((uah, commission, "in" if fee_sign > 0 else "out"))
+
+        for cur, amt, mtype in legs:
+            CashMovement.objects.create(
+                node=node,
+                currency=cur,
+                movement_type="reversal" if reverse else mtype,
+                amount=amt,
+                comment=order.comment,
+            )
+
+        cache.delete(CACHE_KEY_DASHBOARD_BALANCES)
+
     @staticmethod
     def apply_order(order, base_currency=None):
         """
@@ -630,40 +988,18 @@ class BalanceService:
         Кроссовые курсы (USD-EUR):
             buy  – касса получает первую валюту (EUR), отдаёт вторую (USD/USD-new)
             sell – касса отдаёт первую валюту (EUR), получает вторую (USD/USD-new)
+
+        Обмен (exchange) проводится через _apply_exchange.
         """
+
+        if order.order_type == "exchange":
+            BalanceService._apply_exchange(order)
+            return
 
         node = order.shift.node
         currency = order.currency
         amount = order.amount_currency
         amount_base = order.amount_base or Decimal("0")
-
-        if order.order_type in {"add", "collect"} and order.collection_items:
-            for item in order.collection_items:
-                item_currency = Currency.objects.get(pk=item["currency_id"])
-                item_amount = Decimal(str(item["amount"]))
-                currency_balance, _ = CashBalance.objects.select_for_update().get_or_create(
-                    node=node,
-                    currency=item_currency,
-                    defaults={"balance": Decimal("0")},
-                )
-                if order.order_type == "collect" and currency_balance.balance < item_amount:
-                    raise ValidationError(
-                        f"Недостаточно средств: {item_currency.name}"
-                    )
-                if order.order_type == "collect":
-                    currency_balance.balance -= item_amount
-                else:
-                    currency_balance.balance += item_amount
-                currency_balance.save(update_fields=["balance"])
-                CashMovement.objects.create(
-                    node=node,
-                    currency=item_currency,
-                    movement_type=order.order_type,
-                    amount=item_amount,
-                    comment=order.comment,
-                )
-            cache.delete(CACHE_KEY_DASHBOARD_BALANCES)
-            return
 
         # Комментарий для записей в истории движений
         movement_comment = order.comment or (
@@ -812,9 +1148,6 @@ class BalanceService:
             # =========================
             elif order.order_type == "out":
 
-                if currency_balance.balance < amount:
-                    raise ValidationError("Недостаточно средств в кассе")
-
                 currency_balance.balance -= amount
 
             # =========================
@@ -826,8 +1159,6 @@ class BalanceService:
 
             elif order.order_type == "collect":
                 # Инкассация — уменьшаем баланс
-                if currency_balance.balance < amount:
-                    raise ValidationError("Недостаточно средств в кассе")
                 currency_balance.balance -= amount
 
             currency_balance.save()
@@ -850,34 +1181,16 @@ class BalanceService:
         Откатывает баланс по ордеру без создания нового WholesaleOrder.
         Создаёт одну или две записи CashMovement с типом 'reversal'.
         """
+
+        if order.order_type == "exchange":
+            BalanceService._apply_exchange(order, reverse=True)
+            return
+
         node = order.shift.node
         currency = order.currency
         amount = order.amount_currency
         amount_base = order.amount_base or Decimal("0")
         comment = f"Сторно #{order.id} {currency} | {amount} → {amount_base}"
-
-        if order.order_type in {"add", "collect"} and order.collection_items:
-            for item in order.collection_items:
-                item_currency = Currency.objects.get(pk=item["currency_id"])
-                item_amount = Decimal(str(item["amount"]))
-                currency_balance = CashBalance.objects.select_for_update().get(
-                    node=node,
-                    currency=item_currency,
-                )
-                if order.order_type == "collect":
-                    currency_balance.balance += item_amount
-                else:
-                    currency_balance.balance -= item_amount
-                currency_balance.save(update_fields=["balance"])
-                CashMovement.objects.create(
-                    node=node,
-                    currency=item_currency,
-                    movement_type="reversal",
-                    amount=item_amount,
-                    comment=comment,
-                )
-            cache.delete(CACHE_KEY_DASHBOARD_BALANCES)
-            return
 
         is_cross_rate = '-' in (currency.code or '')
 
@@ -1013,82 +1326,3 @@ class BalanceService:
             })
 
         return result
-
-
-def compute_node_stats(node_id, selected_date=None):
-    """
-    Вычисляет статистику (сделки, прибыль) для конкретного узла на указанную дату.
-    ⚠️ Исключает операции типа 'out' из подсчёта прибыли.
-    """
-    if selected_date is None:
-        selected_date = timezone.localdate()
-
-    # Считаем только операции buy/sell — коллекции не учитываем в сделках/прибыли
-    orders_qs = (
-        WholesaleOrder.objects
-        .filter(
-            shift__node_id=node_id,
-            created_at__date=selected_date,
-            order_type__in=['buy', 'sell']
-        )
-    )
-
-    aggs = orders_qs.aggregate(
-        deals_count=Count('id'),
-        profit_sum=Sum('profit')
-    )
-
-    deals_count = aggs.get('deals_count') or 0
-    profit_sum = aggs.get('profit_sum') or Decimal('0')
-
-    # Попытка рассчитать прибыль через снимки (как в build_unfold_table)
-    try:
-        shift = Shift.objects.filter(
-            node_id=node_id,
-            opened_at__date=selected_date
-        ).first()
-
-        if shift and shift.morning_balances:
-            # Получаем курсы
-            rates_qs = CartItem.objects.filter(
-                exchanger_id=1).values('currency__code', 'sell')
-            rates = {}
-            from decimal import InvalidOperation
-            for it in rates_qs:
-                code = (it.get('currency__code') or '').lower()
-                try:
-                    rates[code] = Decimal(it.get('sell') or 0)
-                except (InvalidOperation, TypeError):
-                    rates[code] = Decimal('0')
-
-            rates['uah'] = Decimal('1.0')
-            rates['usdold'] = rates.get('usd', Decimal('0.0'))
-
-            # Утренний баланс в UAH эквиваленте
-            morning_total = Decimal('0')
-            for code, info in (shift.morning_balances or {}).items():
-                try:
-                    amount = Decimal(str(info.get('amount') or 0))
-                except Exception:
-                    amount = Decimal('0')
-                morning_total += amount * rates.get(code.lower(), Decimal('0'))
-
-            # Текущий баланс в UAH эквиваленте
-            bal_qs = CashBalance.objects.filter(
-                node_id=node_id).select_related('currency')
-            evening_total = Decimal('0')
-            for b in bal_qs:
-                code = (b.currency.code or '').lower()
-                evening_total += Decimal(b.balance or 0) * \
-                    rates.get(code, Decimal('0'))
-
-            profit_sum = evening_total - morning_total
-
-    except Exception:
-        # Fallback на сумму из ордеров
-        pass
-
-    return {
-        'deals_count': int(deals_count),
-        'profit': float(profit_sum),
-    }
